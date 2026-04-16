@@ -64,6 +64,7 @@ STATE_REACHED_VARIANTS = {
     "token-delta-observed": "token-delta-deepening",
     "progress-delta-observed": "liveness-progress-deepening",
     "stuck-state-observed": "liveness-stuck-state-deepening",
+    "liveness-impact-conversion-observed": "liveness-impact-conversion-deepening",
     "cross-chain-acceptance-observed": "cross-chain-acceptance-impact-deepening",
     "cross-chain-impact-conversion-observed": "cross-chain-impact-conversion-deepening",
     "cross-chain-path-executed": "cross-chain-path-deepening",
@@ -246,6 +247,11 @@ def contradiction_for_rejection(rejection: dict) -> tuple[str, str]:
         return (
             f"contr-proof-liveness-stuck-{candidate_id}",
             f"Proof attempt for {candidate_id} observed a stuck or griefable liveness state that is not yet tied to durable user impact.",
+        )
+    if state_reached == "liveness-impact-conversion-observed" or failed_node == "observed-liveness-impact-conversion":
+        return (
+            f"contr-proof-liveness-conversion-{candidate_id}",
+            f"Proof attempt for {candidate_id} converted a stuck or griefable liveness state into a stronger durable-impact conversion signal that still needs final exploit proof.",
         )
     if state_reached == "progress-delta-observed" or failed_node == "observed-progress-state":
         return (
@@ -451,6 +457,17 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
             updated.setdefault("pressure_signals", []).append("variant-liveness-progress")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed liveness path into measurable stuck-state impact")
+    elif evidence.get("kind") == "liveness-conversion-observation":
+        updated.setdefault("observed_evidence", []).append(evidence)
+        if evidence.get("stuck_observed"):
+            updated.setdefault("state_transition_targets", []).append("observed-liveness-conversion-path")
+            updated.setdefault("pressure_signals", []).append("observed-liveness-conversion")
+        if evidence.get("conversion_ready"):
+            updated.setdefault("assertion_targets", []).append("prove durable denial, griefing, or user-loss from the observed liveness conversion signal")
+            updated.setdefault("pressure_signals", []).append("observed-liveness-impact-conversion")
+            updated.setdefault("pressure_signals", []).append("variant-liveness-conversion")
+        else:
+            updated.setdefault("setup_requirements", []).append("convert the liveness conversion signal into durable denial, griefing, or user-loss proof")
     elif evidence.get("kind") == "cross-chain-conversion-observation":
         updated.setdefault("observed_evidence", []).append(evidence)
         if evidence.get("acceptance_observed"):

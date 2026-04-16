@@ -29,6 +29,7 @@ ORACLE_CONVERSION_OBSERVATION_RE = re.compile(r"ApexOracleConversionObservation\
 TOKEN_OBSERVATION_RE = re.compile(r"ApexTokenObservation\(([^)]*)\)")
 TOKEN_CONVERSION_OBSERVATION_RE = re.compile(r"ApexTokenConversionObservation\(([^)]*)\)")
 LIVENESS_OBSERVATION_RE = re.compile(r"ApexLivenessObservation\(([^)]*)\)")
+LIVENESS_CONVERSION_OBSERVATION_RE = re.compile(r"ApexLivenessConversionObservation\(([^)]*)\)")
 CROSS_CHAIN_OBSERVATION_RE = re.compile(r"ApexCrossChainObservation\(([^)]*)\)")
 CROSS_CHAIN_CONVERSION_OBSERVATION_RE = re.compile(r"ApexCrossChainConversionObservation\(([^)]*)\)")
 MEV_OBSERVATION_RE = re.compile(r"ApexMevObservation\(([^)]*)\)")
@@ -168,6 +169,24 @@ def parse_execution_evidence(notes: list[str]) -> dict:
                 "receiver": evidence["receiver_after"] - evidence["receiver_before"],
             }
             return evidence
+    match = LIVENESS_CONVERSION_OBSERVATION_RE.search(joined)
+    if match:
+        try:
+            values = [int(part.strip()) for part in match.group(1).split(",")]
+        except ValueError:
+            values = []
+        if len(values) == 4:
+            evidence = {
+                "kind": "liveness-conversion-observation",
+                "progress_before": values[0],
+                "progress_after": values[1],
+                "stuck_observed": bool(values[2]),
+                "conversion_ready": bool(values[3]),
+            }
+            evidence["observed_deltas"] = {
+                "progress": evidence["progress_after"] - evidence["progress_before"],
+            }
+            return evidence
     match = LIVENESS_OBSERVATION_RE.search(joined)
     if match:
         try:
@@ -295,6 +314,7 @@ def execution_signal_category(evidence: dict) -> str:
         "token-observation": "token-semantics",
         "token-conversion-observation": "token-conversion",
         "liveness-observation": "liveness-state",
+        "liveness-conversion-observation": "liveness-conversion",
         "cross-chain-observation": "message-validation",
         "cross-chain-conversion-observation": "message-conversion",
         "mev-observation": "ordering-state",
@@ -362,6 +382,11 @@ def state_reached_from_evidence(evidence: dict, failure_stage: str) -> str:
             return "liveness-action-executed"
         if evidence.get("action_attempted"):
             return "liveness-action-attempted"
+    if kind == "liveness-conversion-observation":
+        if evidence.get("conversion_ready"):
+            return "liveness-impact-conversion-observed"
+        if evidence.get("stuck_observed"):
+            return "stuck-state-observed"
     if kind == "cross-chain-conversion-observation":
         if evidence.get("conversion_ready"):
             return "cross-chain-impact-conversion-observed"
@@ -545,6 +570,10 @@ def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> st
         return "execution"
     if evidence.get("kind") == "token-observation" and (evidence.get("delta_observed") or evidence.get("transfer_succeeded")):
         return "execution"
+    if evidence.get("kind") == "liveness-conversion-observation" and evidence.get("conversion_ready"):
+        return "execution"
+    if evidence.get("kind") == "liveness-conversion-observation" and evidence.get("stuck_observed"):
+        return "execution"
     if evidence.get("kind") == "liveness-observation" and (evidence.get("stuck_observed") or evidence.get("progress_observed") or evidence.get("action_succeeded")):
         return "execution"
     if evidence.get("kind") == "cross-chain-conversion-observation" and evidence.get("conversion_ready"):
@@ -707,6 +736,12 @@ def classify_failure_stage(proof: dict, runtime: dict, blockers: list[str]) -> t
         if evidence.get("action_succeeded"):
             return "transition", None, "liveness-action-path"
         return "sequence", 1, "liveness-call-path"
+    if evidence.get("kind") == "liveness-conversion-observation":
+        if evidence.get("conversion_ready"):
+            return "assertion", None, "observed-liveness-impact-conversion"
+        if evidence.get("stuck_observed"):
+            return "transition", None, "liveness-conversion-path"
+        return "sequence", 1, "liveness-conversion-path"
     if evidence.get("kind") == "cross-chain-conversion-observation":
         if evidence.get("conversion_ready"):
             return "assertion", None, "observed-cross-chain-impact-conversion"
