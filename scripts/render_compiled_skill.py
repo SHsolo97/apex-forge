@@ -420,7 +420,160 @@ def derive_strategic_state(summary: dict) -> dict:
     }
 
 
-def render_skill_md(summary: dict, skill_name: str, strategic_state: dict) -> str:
+def verification_items(verification: dict) -> list[dict]:
+    return (verification.get("verified_proofs") or []) + (verification.get("rejected_proofs") or [])
+
+
+def derive_proof_lanes(summary: dict, strategic_state: dict) -> dict:
+    artifacts = summary.get("artifacts", {})
+    board = load_json(Path(artifacts["board"])) if artifacts.get("board") else {}
+    verification = load_json(Path(artifacts["verification_report"])) if artifacts.get("verification_report") else {}
+    proof_manifest = load_json(Path(artifacts["proof_manifest"])) if artifacts.get("proof_manifest") else {}
+    manifests = proof_manifest_candidate_map(proof_manifest)
+    verification_by_id = {item.get("candidate_id"): item for item in verification_items(verification) if item.get("candidate_id")}
+    lanes: dict[str, dict] = {}
+    for candidate in board.get("chain_candidates", []):
+        for front in candidate.get("fronts", []):
+            lane = lanes.setdefault(front, {
+                "front": front,
+                "candidate_count": 0,
+                "active_candidates": [],
+                "proof_maturity_levels": [],
+                "state_reached": [],
+                "evidence_kinds": [],
+                "verified_candidates": [],
+                "blocked_candidates": [],
+            })
+            lane["candidate_count"] += 1
+            lane["active_candidates"].append(candidate.get("id"))
+            candidate_id = candidate.get("id")
+            verification_item = verification_by_id.get(candidate_id, {})
+            manifest_entry = manifests.get(candidate_id, {})
+            maturity = verification_item.get("proof_maturity") or ((candidate.get("proof_plan_state") or {}).get("proof_maturity")) or manifest_entry.get("proof_state")
+            if maturity:
+                lane["proof_maturity_levels"].append(maturity)
+            evidence = verification_item.get("execution_evidence", {}) or {}
+            if evidence.get("kind"):
+                lane["evidence_kinds"].append(evidence.get("kind"))
+            if evidence.get("state_reached"):
+                lane["state_reached"].append(evidence.get("state_reached"))
+            if verification_item.get("status") == "verified":
+                lane["verified_candidates"].append(candidate_id)
+            if verification_item.get("status") in {"rejected", "unverified"}:
+                lane["blocked_candidates"].append(candidate_id)
+    ordered = []
+    for front in strategic_state.get("dominant_fronts", []):
+        lane = lanes.pop(front.get("name"), None)
+        if lane:
+            lane["proof_maturity_levels"] = sorted(set(lane.get("proof_maturity_levels", [])))
+            lane["state_reached"] = sorted(set(lane.get("state_reached", [])))
+            lane["evidence_kinds"] = sorted(set(lane.get("evidence_kinds", [])))
+            lane["active_candidates"] = sorted(set(lane.get("active_candidates", [])))
+            lane["verified_candidates"] = sorted(set(lane.get("verified_candidates", [])))
+            lane["blocked_candidates"] = sorted(set(lane.get("blocked_candidates", [])))
+            ordered.append(lane)
+    for lane in lanes.values():
+        lane["proof_maturity_levels"] = sorted(set(lane.get("proof_maturity_levels", [])))
+        lane["state_reached"] = sorted(set(lane.get("state_reached", [])))
+        lane["evidence_kinds"] = sorted(set(lane.get("evidence_kinds", [])))
+        lane["active_candidates"] = sorted(set(lane.get("active_candidates", [])))
+        lane["verified_candidates"] = sorted(set(lane.get("verified_candidates", [])))
+        lane["blocked_candidates"] = sorted(set(lane.get("blocked_candidates", [])))
+        ordered.append(lane)
+    return {"workspace": summary.get("workspace"), "lanes": ordered}
+
+
+def derive_evidence_summary(summary: dict, strategic_state: dict) -> dict:
+    artifacts = summary.get("artifacts", {})
+    verification = load_json(Path(artifacts["verification_report"])) if artifacts.get("verification_report") else {}
+    by_kind: dict[str, dict] = {}
+    for item in verification_items(verification):
+        evidence = item.get("execution_evidence", {}) or {}
+        kind = evidence.get("kind")
+        if not kind:
+            continue
+        bucket = by_kind.setdefault(kind, {
+            "kind": kind,
+            "count": 0,
+            "states_reached": [],
+            "maturity_levels": [],
+            "confidence_levels": [],
+            "sample_candidates": [],
+        })
+        bucket["count"] += 1
+        if evidence.get("state_reached"):
+            bucket["states_reached"].append(evidence.get("state_reached"))
+        if item.get("proof_maturity"):
+            bucket["maturity_levels"].append(item.get("proof_maturity"))
+        if item.get("evidence_confidence"):
+            bucket["confidence_levels"].append(item.get("evidence_confidence"))
+        if item.get("candidate_id"):
+            bucket["sample_candidates"].append(item.get("candidate_id"))
+    evidence_items = []
+    for bucket in by_kind.values():
+        bucket["states_reached"] = sorted(set(bucket["states_reached"]))
+        bucket["maturity_levels"] = sorted(set(bucket["maturity_levels"]))
+        bucket["confidence_levels"] = sorted(set(bucket["confidence_levels"]))
+        bucket["sample_candidates"] = sorted(set(bucket["sample_candidates"]))[:5]
+        evidence_items.append(bucket)
+    evidence_items.sort(key=lambda item: (-item.get("count", 0), item.get("kind", "")))
+    return {
+        "workspace": summary.get("workspace"),
+        "verified_count": verification.get("verified_count", 0),
+        "rejected_count": verification.get("rejected_count", 0),
+        "evidence": evidence_items,
+    }
+
+
+def derive_operator_bias(summary: dict, strategic_state: dict, proof_lanes: dict, evidence_summary: dict) -> dict:
+    dominant_fronts = [item.get("name") for item in strategic_state.get("dominant_fronts", [])]
+    blockers = strategic_state.get("proof_blockers", [])
+    front_bias = []
+    for lane in proof_lanes.get("lanes", []):
+        posture = "deepen"
+        rationale = []
+        if lane.get("verified_candidates"):
+            posture = "harvest-and-harden"
+            rationale.append("lane already has verified candidates")
+        elif any(level in {"assertion-grounded", "verified"} for level in lane.get("proof_maturity_levels", [])):
+            posture = "deepen"
+            rationale.append("lane has assertion-grounded evidence")
+        elif lane.get("blocked_candidates") and not lane.get("state_reached"):
+            posture = "clear-blockers-first"
+            rationale.append("lane is blocked without concrete reached state")
+        elif lane.get("evidence_kinds"):
+            posture = "deepen"
+            rationale.append("lane has typed execution evidence")
+        else:
+            posture = "explore-cautiously"
+            rationale.append("lane lacks typed execution evidence")
+        front_bias.append({
+            "front": lane.get("front"),
+            "posture": posture,
+            "rationale": rationale,
+        })
+    avoid = []
+    for blocker in blockers[:8]:
+        if blocker.get("failure_mode") in {"setup", "authority"} and blocker.get("candidate_id"):
+            avoid.append({
+                "candidate_id": blocker.get("candidate_id"),
+                "why": blocker.get("failure_mode"),
+            })
+    return {
+        "workspace": summary.get("workspace"),
+        "dominant_fronts": dominant_fronts,
+        "front_bias": front_bias,
+        "avoid_until_cleared": avoid,
+        "preferred_next_action": (front_bias[0]["posture"] if front_bias else "explore-cautiously"),
+        "stop_reason": strategic_state.get("stop_reason"),
+    }
+
+
+def render_json_reference(payload: dict) -> str:
+    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
+
+
+def render_skill_md(summary: dict, skill_name: str, strategic_state: dict, proof_lanes: dict, evidence_summary: dict, operator_bias: dict) -> str:
     workspace = summary["workspace"]
     artifacts = summary["artifacts"]
 
@@ -443,6 +596,18 @@ def render_skill_md(summary: dict, skill_name: str, strategic_state: dict) -> st
     branch_lines = "\n".join(
         f"- {family['root_candidate']}: {family.get('branch_count', 0)} branches, {family.get('active_count', 0)} active, deepened {family.get('deepened_count', 0)}, stalled {family.get('lateral_count', 0)}, regressed {family.get('regressed_count', 0)}, posture {family.get('progress_posture')}"
         for family in strategic_state.get("branch_families", {}).get("families", [])[:5]
+    ) or "- none recorded"
+    proof_lane_lines = "\n".join(
+        f"- {lane['front']}: maturity {', '.join(lane.get('proof_maturity_levels', []) or ['none'])}; states {', '.join(lane.get('state_reached', []) or ['none'])}; evidence {', '.join(lane.get('evidence_kinds', []) or ['none'])}"
+        for lane in proof_lanes.get('lanes', [])[:6]
+    ) or "- none recorded"
+    evidence_lines = "\n".join(
+        f"- {item['kind']}: count {item.get('count', 0)}, states {', '.join(item.get('states_reached', []) or ['none'])}, confidence {', '.join(item.get('confidence_levels', []) or ['none'])}"
+        for item in evidence_summary.get('evidence', [])[:6]
+    ) or "- none recorded"
+    operator_bias_lines = "\n".join(
+        f"- {item['front']}: {item.get('posture')} because {', '.join(item.get('rationale', []) or ['no rationale'])}"
+        for item in operator_bias.get('front_bias', [])[:6]
     ) or "- none recorded"
 
     return f'''---
@@ -467,6 +632,9 @@ Use it to continue operating on that workspace after `apex-forge` has already pr
 - verification report: `{artifacts['verification_report']}`
 - submission bundle dir: `{artifacts['submission_bundle_dir']}`
 - strategic state: `references/strategic-state.json`
+- proof lanes: `references/proof-lanes.json`
+- evidence summary: `references/evidence-summary.json`
+- operator bias: `references/operator-bias.json`
 
 ## Live Battle State
 
@@ -486,6 +654,15 @@ Use it to continue operating on that workspace after `apex-forge` has already pr
 
 ### Branch Families
 {branch_lines}
+
+### Proof Lanes
+{proof_lane_lines}
+
+### Evidence Summary
+{evidence_lines}
+
+### Operator Bias
+{operator_bias_lines}
 
 ### Next Moves
 {next_move_lines}
@@ -507,10 +684,11 @@ They belong in the target workspace and should continue to be updated there.
 ## Execution Posture
 
 1. Load the target `.apex` artifacts first.
-2. Read `references/strategic-state.json` before choosing the next pressure move.
-3. Use the board, rankings, and proof manifest as the current attack memory.
-4. Deepen or repair proofs in the bound target workspace.
-5. Update verification and submission artifacts in the target workspace rather than duplicating them here.
+2. Read `references/strategic-state.json`, `references/proof-lanes.json`, and `references/operator-bias.json` before choosing the next pressure move.
+3. Use the board, rankings, proof manifest, and `references/evidence-summary.json` as the current attack memory.
+4. Prefer fronts whose proof lanes already have typed evidence and stronger maturity.
+5. Deepen or repair proofs in the bound target workspace.
+6. Update verification and submission artifacts in the target workspace rather than duplicating them here.
 
 ## Subagent Rule
 
@@ -567,6 +745,9 @@ def main() -> None:
     summary_path = Path(args.summary).resolve()
     summary = load_json(summary_path)
     strategic_state = derive_strategic_state(summary)
+    proof_lanes = derive_proof_lanes(summary, strategic_state)
+    evidence_summary = derive_evidence_summary(summary, strategic_state)
+    operator_bias = derive_operator_bias(summary, strategic_state, proof_lanes, evidence_summary)
     subagent_profiles = derive_subagent_profiles(strategic_state)
     escalation = derive_proof_escalation(summary, strategic_state, subagent_profiles)
     skill_path = Path(args.skill_path).resolve() if args.skill_path else default_skill_path()
@@ -576,9 +757,12 @@ def main() -> None:
         shutil.rmtree(skill_dir)
 
     rendered_skill_dir = call_init_skill(args.skill_name, skill_path)
-    (rendered_skill_dir / 'SKILL.md').write_text(render_skill_md(summary, args.skill_name, strategic_state))
+    (rendered_skill_dir / 'SKILL.md').write_text(render_skill_md(summary, args.skill_name, strategic_state, proof_lanes, evidence_summary, operator_bias))
     (rendered_skill_dir / 'references' / 'bound-runtime.json').write_text(render_runtime_reference(summary))
     (rendered_skill_dir / 'references' / 'strategic-state.json').write_text(render_strategic_state_reference(strategic_state))
+    (rendered_skill_dir / 'references' / 'proof-lanes.json').write_text(render_json_reference(proof_lanes))
+    (rendered_skill_dir / 'references' / 'evidence-summary.json').write_text(render_json_reference(evidence_summary))
+    (rendered_skill_dir / 'references' / 'operator-bias.json').write_text(render_json_reference(operator_bias))
     (rendered_skill_dir / 'references' / 'subagents.md').write_text(render_subagents_reference())
     (rendered_skill_dir / 'references' / 'subagent-profiles.json').write_text(render_subagent_profiles_reference(subagent_profiles))
     (rendered_skill_dir / 'references' / 'proof-escalation.json').write_text(render_proof_escalation_reference(escalation))
