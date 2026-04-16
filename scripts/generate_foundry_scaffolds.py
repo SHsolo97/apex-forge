@@ -532,7 +532,7 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
         ],
         "transaction_sequence": transaction_sequence,
         "proof_state": "contradiction-planned",
-        "real_execution_mode": ("accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else ("oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "planned-placeholder")),
+        "real_execution_mode": ("oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else ("token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else ("accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder"))),
         "proof_plan_state": proof_plan_state(candidate, transaction_sequence, success_assertions),
         "project_files": {
             "test_file": str(test_file),
@@ -622,6 +622,8 @@ def is_accounting_candidate(manifest_entry: dict) -> bool:
     ).lower()
     if "oracle and pricing" in fronts and "accounting and solvency" not in fronts:
         return False
+    if "hostile token semantics" in fronts and "accounting and solvency" not in fronts:
+        return False
     return (
         "accounting and solvency" in fronts
         or "inv-accounting" in invariants
@@ -646,6 +648,26 @@ def is_oracle_candidate(manifest_entry: dict) -> bool:
         "oracle and pricing" in fronts
         or ("inv-integrations" in invariants and "oracle" in text)
         or any(term in text for term in ("oracle", "pricing", "price", "latestanswer", "twap", "chainlink"))
+    )
+
+
+def is_token_candidate(manifest_entry: dict) -> bool:
+    fronts = set(manifest_entry.get("fronts", []))
+    invariants = set(manifest_entry.get("affected_invariants", []))
+    text = " ".join(
+        manifest_entry.get("fronts", [])
+        + manifest_entry.get("affected_invariants", [])
+        + [
+            manifest_entry.get("target_end_state", ""),
+            manifest_entry.get("exploit_hypothesis", ""),
+            manifest_entry.get("attacker_objective", ""),
+            " ".join(manifest_entry.get("target_contracts", [])),
+        ]
+    ).lower()
+    return (
+        "hostile token semantics" in fronts
+        or ("inv-integrations" in invariants and "token" in text)
+        or any(term in text for term in ("token", "erc20", "fee-on-transfer", "callback", "transferfrom", "approve"))
     )
 
 
@@ -794,14 +816,71 @@ struct OracleSnapshot {
 '''
 
 
+def render_token_helpers(manifest_entry: dict) -> str:
+    if not is_token_candidate(manifest_entry):
+        return ""
+    return '''
+error ApexTokenObservation(
+    uint256 senderBefore,
+    uint256 senderAfter,
+    uint256 receiverBefore,
+    uint256 receiverAfter,
+    uint256 transferAttempted,
+    uint256 transferSucceeded,
+    uint256 deltaObserved,
+    uint256 mismatchObserved
+);
+
+struct TokenSnapshot {
+    bool readSucceeded;
+    uint256 senderBalance;
+    uint256 receiverBalance;
+}
+
+    function _snapshotToken(address target) internal view returns (TokenSnapshot memory snapshot) {
+        (bool senderOk, bytes memory senderData) = target.staticcall(abi.encodeWithSignature("balanceOf(address)", address(this)));
+        (bool receiverOk, bytes memory receiverData) = target.staticcall(abi.encodeWithSignature("balanceOf(address)", victim));
+        if (senderOk && senderData.length >= 32 && receiverOk && receiverData.length >= 32) {
+            snapshot.readSucceeded = true;
+            snapshot.senderBalance = abi.decode(senderData, (uint256));
+            snapshot.receiverBalance = abi.decode(receiverData, (uint256));
+        }
+    }
+
+    function _seedTokenPath(address target) internal returns (bool seeded) {
+        (bool ok,) = target.call(abi.encodeWithSignature("mint(address,uint256)", address(this), 10));
+        if (ok) return true;
+        (ok,) = target.call(abi.encodeWithSignature("mint(uint256)", 10));
+        if (ok) return true;
+        (ok,) = target.call(abi.encodeWithSignature("faucet(uint256)", 10));
+        if (ok) return true;
+        return false;
+    }
+
+    function _exerciseTokenPath(address target) internal returns (bool attempted, bool succeeded) {
+        attempted = true;
+        (bool ok,) = target.call(abi.encodeWithSignature("transfer(address,uint256)", victim, 1));
+        if (ok) return (true, true);
+        _seedTokenPath(target);
+        (ok,) = target.call(abi.encodeWithSignature("approve(address,uint256)", address(this), 1));
+        (ok,) = target.call(abi.encodeWithSignature("transfer(address,uint256)", victim, 1));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("transferFrom(address,address,uint256)", address(this), victim, 1));
+        if (ok) return (true, true);
+        return (true, false);
+    }
+'''
+
+
 def render_sequence_functions(manifest_entry: dict) -> str:
     steps = manifest_entry.get("transaction_sequence", [])
     functions = []
     accounting_candidate = is_accounting_candidate(manifest_entry)
     oracle_candidate = is_oracle_candidate(manifest_entry)
+    token_candidate = is_token_candidate(manifest_entry)
     for index, step in enumerate(steps, start=1):
         fn_name = f"_step{index}"
-        if (accounting_candidate or oracle_candidate) and index == 1:
+        if (accounting_candidate or oracle_candidate or token_candidate) and index == 1:
             functions.append(
                 f'''    function {fn_name}() internal {{
         if (primaryTarget == address(0)) {{
@@ -811,7 +890,7 @@ def render_sequence_functions(manifest_entry: dict) -> str:
     }}'''
             )
             continue
-        if accounting_candidate or oracle_candidate:
+        if accounting_candidate or oracle_candidate or token_candidate:
             functions.append(
                 f'''    function {fn_name}() internal {{
         // {escape_solidity_string(step)}
@@ -878,6 +957,35 @@ def render_oracle_execution() -> str:
         );'''
 
 
+def render_token_execution() -> str:
+    return '''        if (primaryTarget == address(0)) {
+            revert AssertionFailed("token harness requires a bound primary target");
+        }
+
+        TokenSnapshot memory beforeState = _snapshotToken(primaryTarget);
+        if (!beforeState.readSucceeded) {
+            revert AssertionFailed("token harness could not read balanceOf state");
+        }
+
+        (bool transferAttempted, bool transferSucceeded) = _exerciseTokenPath(primaryTarget);
+        TokenSnapshot memory afterState = _snapshotToken(primaryTarget);
+        bool deltaObserved = beforeState.senderBalance != afterState.senderBalance || beforeState.receiverBalance != afterState.receiverBalance;
+        uint256 senderDelta = beforeState.senderBalance > afterState.senderBalance ? beforeState.senderBalance - afterState.senderBalance : afterState.senderBalance - beforeState.senderBalance;
+        uint256 receiverDelta = afterState.receiverBalance > beforeState.receiverBalance ? afterState.receiverBalance - beforeState.receiverBalance : beforeState.receiverBalance - afterState.receiverBalance;
+        bool mismatchObserved = senderDelta != receiverDelta;
+
+        revert ApexTokenObservation(
+            beforeState.senderBalance,
+            afterState.senderBalance,
+            beforeState.receiverBalance,
+            afterState.receiverBalance,
+            transferAttempted ? 1 : 0,
+            transferSucceeded ? 1 : 0,
+            deltaObserved ? 1 : 0,
+            mismatchObserved ? 1 : 0
+        );'''
+
+
 def render_test_contract(item: dict, manifest_entry: dict) -> str:
     candidate = item["candidate"]
     ranking = item["ranking"]
@@ -894,6 +1002,7 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     import_block = f"{imports}\n\n" if imports else ""
     accounting_candidate = is_accounting_candidate(manifest_entry)
     oracle_candidate = is_oracle_candidate(manifest_entry)
+    token_candidate = is_token_candidate(manifest_entry)
     sequence_invocations = "\n".join(
         f"        _step{index}();" for index, _ in enumerate(manifest_entry.get("transaction_sequence", []), start=1)
     ) or "        revert AssertionFailed(\"sequence placeholder: no transaction sequence generated\");"
@@ -913,12 +1022,15 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     ])
     if oracle_candidate:
         execution_block = render_oracle_execution()
+    elif token_candidate:
+        execution_block = render_token_execution()
     elif accounting_candidate:
         execution_block = render_accounting_execution()
     else:
         execution_block = sequence_invocations + "\n\n        // Success assertions to replace placeholder logic:\n" + assertion_lines + "\n\n        // Falsification conditions to keep in mind while hardening:\n" + falsification_lines + "\n        revert AssertionFailed(\"assertion placeholder: implement protocol end-state checks\");"
     accounting_helpers = render_accounting_helpers(manifest_entry)
     oracle_helpers = render_oracle_helpers(manifest_entry)
+    token_helpers = render_token_helpers(manifest_entry)
     return f'''// SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
@@ -928,7 +1040,7 @@ contract {contract_name} {{
     string internal constant CANDIDATE_ID = "{candidate_id}";
     string internal constant TARGET_END_STATE = "{target_end_state}";
 
-{accounting_helpers}{oracle_helpers}
+{accounting_helpers}{oracle_helpers}{token_helpers}
 {render_declarations(manifest_entry.get("resolved_target_contracts", []))}
 
     function setUp() public {{

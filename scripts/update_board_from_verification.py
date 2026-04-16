@@ -175,6 +175,19 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
             updated.setdefault("pressure_signals", []).append("observed-oracle-delta")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed oracle path into measurable downstream impact")
+    elif evidence.get("kind") == "token-observation":
+        updated.setdefault("observed_evidence", []).append(evidence)
+        if evidence.get("transfer_succeeded"):
+            updated.setdefault("state_transition_targets", []).append("observed-token-transfer-path")
+            updated.setdefault("pressure_signals", []).append("observed-token-transfer")
+        if evidence.get("mismatch_observed"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed token semantic mismatch")
+            updated.setdefault("pressure_signals", []).append("observed-token-mismatch")
+        elif evidence.get("delta_observed"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed token balance delta")
+            updated.setdefault("pressure_signals", []).append("observed-token-delta")
+        else:
+            updated.setdefault("setup_requirements", []).append("convert observed token path into measurable accounting or control impact")
 
     updated["setup_requirements"] = sorted(set(updated.get("setup_requirements", [])))
     updated["state_transition_targets"] = sorted(set(updated.get("state_transition_targets", [])))

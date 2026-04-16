@@ -24,6 +24,7 @@ PLACEHOLDER_MARKERS = (
 
 ACCOUNTING_OBSERVATION_RE = re.compile(r"ApexAccountingObservation\(([^)]*)\)")
 ORACLE_OBSERVATION_RE = re.compile(r"ApexOracleObservation\(([^)]*)\)")
+TOKEN_OBSERVATION_RE = re.compile(r"ApexTokenObservation\(([^)]*)\)")
 
 
 def parse_execution_evidence(notes: list[str]) -> dict:
@@ -54,25 +55,48 @@ def parse_execution_evidence(notes: list[str]) -> dict:
             }
             return evidence
     match = ORACLE_OBSERVATION_RE.search(joined)
+    if match:
+        try:
+            values = [int(part.strip()) for part in match.group(1).split(",")]
+        except ValueError:
+            values = []
+        if len(values) == 6:
+            evidence = {
+                "kind": "oracle-observation",
+                "price_before": values[0],
+                "price_after": values[1],
+                "read_succeeded": bool(values[2]),
+                "update_attempted": bool(values[3]),
+                "update_succeeded": bool(values[4]),
+                "delta_observed": bool(values[5]),
+            }
+            evidence["observed_deltas"] = {
+                "price": evidence["price_after"] - evidence["price_before"],
+            }
+            return evidence
+    match = TOKEN_OBSERVATION_RE.search(joined)
     if not match:
         return {}
     try:
         values = [int(part.strip()) for part in match.group(1).split(",")]
     except ValueError:
         return {}
-    if len(values) != 6:
+    if len(values) != 8:
         return {}
     evidence = {
-        "kind": "oracle-observation",
-        "price_before": values[0],
-        "price_after": values[1],
-        "read_succeeded": bool(values[2]),
-        "update_attempted": bool(values[3]),
-        "update_succeeded": bool(values[4]),
-        "delta_observed": bool(values[5]),
+        "kind": "token-observation",
+        "sender_before": values[0],
+        "sender_after": values[1],
+        "receiver_before": values[2],
+        "receiver_after": values[3],
+        "transfer_attempted": bool(values[4]),
+        "transfer_succeeded": bool(values[5]),
+        "delta_observed": bool(values[6]),
+        "mismatch_observed": bool(values[7]),
     }
     evidence["observed_deltas"] = {
-        "price": evidence["price_after"] - evidence["price_before"],
+        "sender": evidence["sender_after"] - evidence["sender_before"],
+        "receiver": evidence["receiver_after"] - evidence["receiver_before"],
     }
     return evidence
 
@@ -142,6 +166,8 @@ def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> st
         return "economics"
     if evidence.get("kind") == "oracle-observation" and (evidence.get("delta_observed") or evidence.get("update_succeeded")):
         return "economics"
+    if evidence.get("kind") == "token-observation" and (evidence.get("delta_observed") or evidence.get("transfer_succeeded")):
+        return "execution"
     text = " ".join(
         [
             proof.get("target_end_state", ""),
@@ -248,6 +274,16 @@ def classify_failure_stage(proof: dict, runtime: dict, blockers: list[str]) -> t
         if evidence.get("update_succeeded"):
             return "transition", None, "oracle-update-path"
         return "sequence", 1, "oracle-call-path"
+    if evidence.get("kind") == "token-observation":
+        if not evidence.get("transfer_attempted"):
+            return "setup", None, "token-balance-read-path"
+        if evidence.get("mismatch_observed"):
+            return "assertion", None, "observed-token-mismatch"
+        if evidence.get("delta_observed"):
+            return "transition", None, "observed-token-delta"
+        if evidence.get("transfer_succeeded"):
+            return "transition", None, "token-transfer-path"
+        return "sequence", 1, "token-call-path"
     joined = " ".join(notes + blockers).lower()
     sequence = sequence_nodes(proof)
     assertions = assertion_nodes(proof)
