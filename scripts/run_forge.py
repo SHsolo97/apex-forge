@@ -80,6 +80,8 @@ def branch_family_summary(board: dict, rankings: dict | None = None) -> dict:
     for candidate in board.get("chain_candidates", []):
         root = branch_root(candidate)
         lineage = candidate.get("candidate_lineage", {}) or {}
+        progress = lineage.get("progress_assessment", {}) or {}
+        progress_classification = progress.get("classification", "unclassified")
         entry = {
             "candidate_id": candidate.get("id"),
             "variant": candidate_variant(candidate),
@@ -89,21 +91,48 @@ def branch_family_summary(board: dict, rankings: dict | None = None) -> dict:
             "score": ranking_map.get(candidate.get("id"), {}).get("score"),
             "branch_parent": lineage.get("branch_parent"),
             "failed_node": (candidate.get("proof_plan_state", {}) or {}).get("last_failed_node"),
+            "progress": progress,
+            "progress_classification": progress_classification,
         }
-        family = families.setdefault(root, {"root_candidate": root, "members": [], "active_candidates": [], "verified_candidates": []})
+        family = families.setdefault(root, {
+            "root_candidate": root,
+            "members": [],
+            "active_candidates": [],
+            "verified_candidates": [],
+            "deepened_candidates": [],
+            "lateral_candidates": [],
+            "regressed_candidates": [],
+        })
         family["members"].append(entry)
         if candidate.get("maturity") not in {"blocked", "verified", "falsified"}:
             family["active_candidates"].append(candidate.get("id"))
         if candidate.get("maturity") == "verified":
             family["verified_candidates"].append(candidate.get("id"))
+        if progress_classification == "deepened":
+            family["deepened_candidates"].append(candidate.get("id"))
+        elif progress_classification == "lateral":
+            family["lateral_candidates"].append(candidate.get("id"))
+        elif progress_classification == "regressed":
+            family["regressed_candidates"].append(candidate.get("id"))
     for family in families.values():
         family["members"].sort(key=lambda item: ((item.get("rank") is None), item.get("rank") or 999, item["candidate_id"]))
         family["branch_count"] = len(family["members"])
         family["active_count"] = len(family["active_candidates"])
         family["top_candidate"] = family["members"][0]["candidate_id"] if family["members"] else None
+        family["deepened_count"] = len(family["deepened_candidates"])
+        family["lateral_count"] = len(family["lateral_candidates"])
+        family["regressed_count"] = len(family["regressed_candidates"])
+        if family["deepened_count"] > family["lateral_count"] and family["deepened_count"] >= family["regressed_count"]:
+            family["progress_posture"] = "deepening"
+        elif family["regressed_count"] > 0 and family["regressed_count"] >= family["deepened_count"]:
+            family["progress_posture"] = "regressing"
+        elif family["lateral_count"] > 0:
+            family["progress_posture"] = "stalled"
+        else:
+            family["progress_posture"] = "unclassified"
     return {
         "family_count": len(families),
-        "families": sorted(families.values(), key=lambda item: (-item["active_count"], -item["branch_count"], item["root_candidate"])),
+        "families": sorted(families.values(), key=lambda item: (-item["deepened_count"], -item["active_count"], -item["branch_count"], item["root_candidate"])),
     }
 
 
@@ -269,6 +298,11 @@ def main() -> None:
                 "branch_families_after": branch_families_before,
                 "new_branch_candidates": [],
                 "remaining_branch_attempts": [],
+                "branch_progress": {
+                    "deepened": 0,
+                    "lateral": 0,
+                    "regressed": 0,
+                },
             }
             wave_summaries.append(wave_summary)
             stop_reason = "no-proof-targets"
@@ -299,6 +333,11 @@ def main() -> None:
                 if member["candidate_id"] not in prior_ids:
                     new_branch_candidates.append(member["candidate_id"])
         remaining_branch_attempts = sorted(available_branch_attempts(current_board_payload, current_rankings_payload) - attempted_attempts)
+        branch_progress = {
+            "deepened": sum(1 for item in verification.get("rejected_proofs", []) if (item.get("progress", {}) or {}).get("classification") == "deepened"),
+            "lateral": sum(1 for item in verification.get("rejected_proofs", []) if (item.get("progress", {}) or {}).get("classification") == "lateral"),
+            "regressed": sum(1 for item in verification.get("rejected_proofs", []) if (item.get("progress", {}) or {}).get("classification") == "regressed"),
+        }
         emitted_submission_dir = run_script(
             scripts_dir / "generate_submission_bundle.py",
             str(emitted_verification),
@@ -323,6 +362,7 @@ def main() -> None:
             "branch_families_after": branch_families_after,
             "new_branch_candidates": sorted(new_branch_candidates),
             "remaining_branch_attempts": remaining_branch_attempts,
+            "branch_progress": branch_progress,
         }
         wave_summaries.append(wave_summary)
 
