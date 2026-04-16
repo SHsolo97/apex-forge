@@ -52,6 +52,56 @@ VARIANT_BY_STAGE = {
 }
 
 
+STATE_REACHED_VARIANTS = {
+    "accounting-delta-observed": "accounting-assertion-deepening",
+    "accounting-path-executed": "accounting-transition-deepening",
+    "oracle-delta-observed": "oracle-assertion-deepening",
+    "oracle-update-executed": "oracle-update-deepening",
+    "token-mismatch-observed": "token-mismatch-deepening",
+    "token-delta-observed": "token-delta-deepening",
+    "progress-delta-observed": "liveness-progress-deepening",
+    "stuck-state-observed": "liveness-stuck-state-deepening",
+    "cross-chain-acceptance-observed": "cross-chain-acceptance-impact-deepening",
+    "cross-chain-path-executed": "cross-chain-path-deepening",
+    "ordering-delta-observed": "ordering-assertion-deepening",
+    "ordering-path-executed": "ordering-path-deepening",
+}
+
+
+def rejection_evidence_bundle(rejection: dict) -> dict:
+    evidence = rejection.get("execution_evidence", {}) or {}
+    if isinstance(evidence, dict) and evidence.get("raw"):
+        return evidence
+    raw = evidence if isinstance(evidence, dict) else {}
+    return {
+        "raw": raw,
+        "state_reached": (rejection.get("trace_summary") or {}).get("state_reached"),
+        "proof_maturity": rejection.get("proof_maturity"),
+        "evidence_confidence": rejection.get("evidence_confidence"),
+    }
+
+
+def evidence_native_variant(rejection: dict) -> str:
+    evidence = rejection_evidence_bundle(rejection)
+    state_reached = evidence.get("state_reached")
+    if state_reached in STATE_REACHED_VARIANTS:
+        return STATE_REACHED_VARIANTS[state_reached]
+    failed_node = rejection.get("failed_node") or ""
+    if failed_node == "observed-ordering-delta":
+        return "ordering-assertion-deepening"
+    if failed_node == "observed-cross-chain-message-acceptance":
+        return "cross-chain-acceptance-impact-deepening"
+    if failed_node == "observed-token-mismatch":
+        return "token-mismatch-deepening"
+    if failed_node == "observed-stuck-state":
+        return "liveness-stuck-state-deepening"
+    if failed_node == "observed-oracle-delta":
+        return "oracle-assertion-deepening"
+    if failed_node == "observed-accounting-delta":
+        return "accounting-assertion-deepening"
+    return VARIANT_BY_STAGE.get(rejection.get("failure_stage") or "unknown", "general-deepening")
+
+
 def contradiction_for_rejection(rejection: dict) -> tuple[str, str]:
     failure_mode = rejection.get("failure_mode", "general")
     candidate_id = rejection["candidate_id"]
@@ -150,7 +200,7 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
         updated.setdefault("falsification_conditions", []).append(f"Falsify if refinement fails again: {refinement}")
 
     stage = rejection.get("failure_stage") or "unknown"
-    evidence_bundle = rejection.get("execution_evidence", {}) or {}
+    evidence_bundle = rejection_evidence_bundle(rejection)
     evidence = evidence_bundle.get("raw", evidence_bundle) if isinstance(evidence_bundle, dict) else {}
     if stage == "setup":
         updated.setdefault("setup_requirements", []).append("Deepen environment and fixture reconstruction before retrying.")
@@ -168,9 +218,11 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
         if evidence.get("action_succeeded"):
             updated.setdefault("state_transition_targets", []).append("observed-accounting-state-delta")
             updated.setdefault("pressure_signals", []).append("observed-live-state-transition")
+        updated.setdefault("pressure_signals", []).append("variant-accounting-transition")
         if evidence.get("delta_observed"):
             updated.setdefault("assertion_targets", []).append("prove exploitability from observed accounting delta")
             updated.setdefault("pressure_signals", []).append("observed-accounting-delta")
+            updated.setdefault("pressure_signals", []).append("variant-accounting-assertion")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed call path into measurable accounting delta")
     elif evidence.get("kind") == "oracle-observation":
@@ -178,9 +230,11 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
         if evidence.get("update_succeeded"):
             updated.setdefault("state_transition_targets", []).append("observed-oracle-update-path")
             updated.setdefault("pressure_signals", []).append("observed-oracle-update")
+            updated.setdefault("pressure_signals", []).append("variant-oracle-update")
         if evidence.get("delta_observed"):
             updated.setdefault("assertion_targets", []).append("prove exploitability from observed oracle delta")
             updated.setdefault("pressure_signals", []).append("observed-oracle-delta")
+            updated.setdefault("pressure_signals", []).append("variant-oracle-assertion")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed oracle path into measurable downstream impact")
     elif evidence.get("kind") == "token-observation":
@@ -191,9 +245,11 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
         if evidence.get("mismatch_observed"):
             updated.setdefault("assertion_targets", []).append("prove exploitability from observed token semantic mismatch")
             updated.setdefault("pressure_signals", []).append("observed-token-mismatch")
+            updated.setdefault("pressure_signals", []).append("variant-token-mismatch")
         elif evidence.get("delta_observed"):
             updated.setdefault("assertion_targets", []).append("prove exploitability from observed token balance delta")
             updated.setdefault("pressure_signals", []).append("observed-token-delta")
+            updated.setdefault("pressure_signals", []).append("variant-token-delta")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed token path into measurable accounting or control impact")
     elif evidence.get("kind") == "liveness-observation":
@@ -204,9 +260,11 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
         if evidence.get("stuck_observed"):
             updated.setdefault("assertion_targets", []).append("prove exploitability from observed stuck-state")
             updated.setdefault("pressure_signals", []).append("observed-stuck-state")
+            updated.setdefault("pressure_signals", []).append("variant-liveness-stuck")
         elif evidence.get("progress_observed"):
             updated.setdefault("assertion_targets", []).append("prove exploitability from observed liveness progress delta")
             updated.setdefault("pressure_signals", []).append("observed-progress-state")
+            updated.setdefault("pressure_signals", []).append("variant-liveness-progress")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed liveness path into measurable stuck-state impact")
     elif evidence.get("kind") == "cross-chain-observation":
@@ -217,6 +275,7 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
         if evidence.get("replay_observed") or evidence.get("delta_observed"):
             updated.setdefault("assertion_targets", []).append("prove exploitability from observed cross-chain message acceptance")
             updated.setdefault("pressure_signals", []).append("observed-cross-chain-acceptance")
+            updated.setdefault("pressure_signals", []).append("variant-cross-chain-acceptance")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed cross-chain path into measurable unauthorized state impact")
     elif evidence.get("kind") == "mev-observation":
@@ -227,6 +286,7 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
         if evidence.get("ordering_observed"):
             updated.setdefault("assertion_targets", []).append("prove exploitability from observed ordering-sensitive state delta")
             updated.setdefault("pressure_signals", []).append("observed-ordering-delta")
+            updated.setdefault("pressure_signals", []).append("variant-ordering-assertion")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed ordering path into measurable extraction or user-loss impact")
 
@@ -260,7 +320,7 @@ def next_branch_id(candidate: dict, variant: str, existing_ids: set[str]) -> str
 
 
 def branch_candidate(candidate: dict, rejection: dict, existing_ids: set[str]) -> dict:
-    variant = VARIANT_BY_STAGE.get(rejection.get("failure_stage") or "unknown", "general-deepening")
+    variant = evidence_native_variant(rejection)
     child = apply_refinement(candidate, rejection, variant=variant, branch_mode=True)
     child_id = next_branch_id(candidate, variant, existing_ids)
     child["id"] = child_id
