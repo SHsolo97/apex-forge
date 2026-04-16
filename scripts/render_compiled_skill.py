@@ -59,6 +59,121 @@ def call_init_skill(skill_name: str, skill_path: Path) -> Path:
     return skill_path / skill_name
 
 
+
+
+def derive_subagent_profiles(strategic_state: dict) -> list[dict]:
+    dominant_fronts = [item.get("name") for item in strategic_state.get("dominant_fronts", [])]
+    profiles = [
+        {
+            "id": "terrain-structural-explorer",
+            "role": "Terrain Structural Explorer",
+            "model": "gpt-5.4-mini",
+            "model_reasoning_effort": "medium",
+            "when_to_use": "Use when the user explicitly asks for subagents and you need fast structural extraction, contract mapping, privilege review, or integration surface indexing.",
+            "routing_rule": "Prefer this agent for read-heavy terrain and topology work before contradiction synthesis.",
+            "prompt": "Map target structure, privilege surfaces, integration edges, and runtime-relevant topology. Return only a distilled summary with concrete file references and no raw logs.",
+        },
+        {
+            "id": "contradiction-pressure-hunter",
+            "role": "Contradiction Pressure Hunter",
+            "model": "gpt-5.4",
+            "model_reasoning_effort": "high",
+            "when_to_use": "Use when the user explicitly asks for subagents and the main agent needs bounded help finding or sharpening contradiction chains.",
+            "routing_rule": "Prefer this agent for ambiguity-heavy exploit reasoning, broken-claim synthesis, and branch-deepening suggestions.",
+            "prompt": "Take the current board state and identify the strongest contradiction chains, broken claims, and exploit hypotheses worth deepening next. Return only prioritized contradictions with concise rationale.",
+        },
+        {
+            "id": "proof-repair-worker",
+            "role": "Proof Repair Worker",
+            "model": "gpt-5.4",
+            "model_reasoning_effort": "high",
+            "when_to_use": "Use when the user explicitly asks for subagents and a bounded proof harness, failing PoC, or target-specific setup path needs repair.",
+            "routing_rule": "Prefer this agent for write-heavy proof repair, harness restructuring, and execution-path fixes tied to one branch.",
+            "prompt": "Repair one bounded proof branch. Use the current proof manifest, failed node, and branch-family context to improve setup, transaction sequence, and assertions without changing unrelated files.",
+        },
+        {
+            "id": "economic-feasibility-scanner",
+            "role": "Economic Feasibility Scanner",
+            "model": "gpt-5.4-mini",
+            "model_reasoning_effort": "medium",
+            "when_to_use": "Use when the user explicitly asks for subagents and a candidate needs quick economic, liquidity, oracle, or timing realism checks.",
+            "routing_rule": "Prefer this agent for capital, liquidity, oracle, timing, and manipulation-cost sanity checks that can refine ranking or proof assumptions.",
+            "prompt": "Evaluate candidate feasibility under realistic capital, liquidity, timing, and oracle assumptions. Return only concise feasibility notes and blockers.",
+        },
+    ]
+    if any(front in {"oracle and pricing", "mev and ordering", "hostile token semantics", "cross-chain messaging"} for front in dominant_fronts):
+        profiles.append(
+            {
+                "id": "domain-specialist-worker",
+                "role": "Domain Specialist Worker",
+                "model": "gpt-5.4",
+                "model_reasoning_effort": "high",
+                "when_to_use": "Use when the user explicitly asks for subagents and the dominant front needs domain-specific reasoning beyond generic Web3 pressure.",
+                "routing_rule": "Spawn exactly one specialist aligned to the dominant front: oracle, MEV, hostile-token, or cross-chain. Do not use this for generic board work.",
+                "prompt": "Deepen the dominant domain-specific front with target-bound reasoning, concrete attack conditions, and proof-shaping advice. Return only domain-specific deltas that the main agent can integrate.",
+            }
+        )
+    return profiles
+
+
+def render_subagent_profiles_reference(profiles: list[dict]) -> str:
+    return json.dumps({"subagents": profiles}, indent=2, sort_keys=True) + "\n"
+
+
+def render_agents_yaml(summary: dict, profiles: list[dict]) -> str:
+    display = summary.get("workspace", "Target").split("/")[-1].replace("-", " ").title()
+    lines = [
+        "interface:",
+        f'  display_name: "{display} Bound Auditor"',
+        '  short_description: "Target-specific Web3 audit runtime with doctrine-bound subagent profiles"',
+        '  default_prompt: "Use this skill on its bound workspace, load the .apex artifacts first, and only use subagents when the user explicitly asks for delegation or parallel work."',
+        "",
+        "subagents:",
+    ]
+    for profile in profiles:
+        lines.extend([
+            f'  - id: {profile["id"]}',
+            f'    role: "{profile["role"]}"',
+            f'    model: "{profile["model"]}"',
+            f'    model_reasoning_effort: "{profile["model_reasoning_effort"]}"',
+            f'    when_to_use: "{profile["when_to_use"].replace(chr(34), chr(39))}"',
+            f'    routing_rule: "{profile["routing_rule"].replace(chr(34), chr(39))}"',
+        ])
+    return "\n".join(lines) + "\n"
+
+
+def render_subagent_prompt(profile: dict, strategic_state: dict) -> str:
+    dominant = ", ".join(front.get("name") for front in strategic_state.get("dominant_fronts", [])[:3]) or "none recorded"
+    next_moves = "\n".join(
+        f"- {item.get('candidate_id')}: {item.get('why_now')}" for item in strategic_state.get("next_moves", [])[:4]
+    ) or "- none recorded"
+    lines = [
+        f'# {profile["role"]}',
+        "",
+        f'Model: `{profile["model"]}`',
+        f'Reasoning: `{profile["model_reasoning_effort"]}`',
+        "",
+        "## Use Rule",
+        profile["when_to_use"],
+        "",
+        "## Routing Rule",
+        profile["routing_rule"],
+        "",
+        "## Target Context",
+        f'- dominant fronts: {dominant}',
+        f'- stop reason: {strategic_state.get("stop_reason")}',
+        "",
+        "## Current Next Moves",
+        next_moves,
+        "",
+        "## Prompt Contract",
+        profile["prompt"],
+        "",
+        "Return only a compressed, integration-ready summary. Do not dump raw logs or long tool output into the main thread.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def derive_strategic_state(summary: dict) -> dict:
     artifacts = summary.get("artifacts", {})
     board = load_json(Path(artifacts["board"])) if artifacts.get("board") else {}
@@ -205,6 +320,11 @@ Use it to continue operating on that workspace after `apex-forge` has already pr
 ### Next Moves
 {next_move_lines}
 
+### Subagent Profiles
+- agent definitions: `agents/openai.yaml`
+- pinned subagent profiles: `references/subagent-profiles.json`
+- role prompts: `agents/*.md`
+
 ## Operating Rule
 
 Do not recreate the skill scaffold manually.
@@ -272,6 +392,7 @@ def main() -> None:
     summary_path = Path(args.summary).resolve()
     summary = load_json(summary_path)
     strategic_state = derive_strategic_state(summary)
+    subagent_profiles = derive_subagent_profiles(strategic_state)
     skill_path = Path(args.skill_path).resolve() if args.skill_path else default_skill_path()
     skill_dir = skill_path / args.skill_name
 
@@ -283,6 +404,12 @@ def main() -> None:
     (rendered_skill_dir / 'references' / 'bound-runtime.json').write_text(render_runtime_reference(summary))
     (rendered_skill_dir / 'references' / 'strategic-state.json').write_text(render_strategic_state_reference(strategic_state))
     (rendered_skill_dir / 'references' / 'subagents.md').write_text(render_subagents_reference())
+    (rendered_skill_dir / 'references' / 'subagent-profiles.json').write_text(render_subagent_profiles_reference(subagent_profiles))
+    agents_dir = rendered_skill_dir / 'agents'
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / 'openai.yaml').write_text(render_agents_yaml(summary, subagent_profiles))
+    for profile in subagent_profiles:
+        (agents_dir / f"{profile['id']}.md").write_text(render_subagent_prompt(profile, strategic_state))
     helper = rendered_skill_dir / 'scripts' / 'show_bound_runtime.py'
     helper.write_text(render_helper_script())
     helper.chmod(0o755)
