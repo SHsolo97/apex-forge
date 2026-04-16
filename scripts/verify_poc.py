@@ -26,6 +26,7 @@ ACCOUNTING_OBSERVATION_RE = re.compile(r"ApexAccountingObservation\(([^)]*)\)")
 ORACLE_OBSERVATION_RE = re.compile(r"ApexOracleObservation\(([^)]*)\)")
 TOKEN_OBSERVATION_RE = re.compile(r"ApexTokenObservation\(([^)]*)\)")
 LIVENESS_OBSERVATION_RE = re.compile(r"ApexLivenessObservation\(([^)]*)\)")
+CROSS_CHAIN_OBSERVATION_RE = re.compile(r"ApexCrossChainObservation\(([^)]*)\)")
 
 
 def parse_execution_evidence(notes: list[str]) -> dict:
@@ -99,6 +100,26 @@ def parse_execution_evidence(notes: list[str]) -> dict:
             }
             return evidence
     match = LIVENESS_OBSERVATION_RE.search(joined)
+    if match:
+        try:
+            values = [int(part.strip()) for part in match.group(1).split(",")]
+        except ValueError:
+            values = []
+        if len(values) == 6:
+            evidence = {
+                "kind": "liveness-observation",
+                "progress_before": values[0],
+                "progress_after": values[1],
+                "action_attempted": bool(values[2]),
+                "action_succeeded": bool(values[3]),
+                "progress_observed": bool(values[4]),
+                "stuck_observed": bool(values[5]),
+            }
+            evidence["observed_deltas"] = {
+                "progress": evidence["progress_after"] - evidence["progress_before"],
+            }
+            return evidence
+    match = CROSS_CHAIN_OBSERVATION_RE.search(joined)
     if not match:
         return {}
     try:
@@ -108,16 +129,16 @@ def parse_execution_evidence(notes: list[str]) -> dict:
     if len(values) != 6:
         return {}
     evidence = {
-        "kind": "liveness-observation",
-        "progress_before": values[0],
-        "progress_after": values[1],
+        "kind": "cross-chain-observation",
+        "counter_before": values[0],
+        "counter_after": values[1],
         "action_attempted": bool(values[2]),
         "action_succeeded": bool(values[3]),
-        "progress_observed": bool(values[4]),
-        "stuck_observed": bool(values[5]),
+        "delta_observed": bool(values[4]),
+        "replay_observed": bool(values[5]),
     }
     evidence["observed_deltas"] = {
-        "progress": evidence["progress_after"] - evidence["progress_before"],
+        "counter": evidence["counter_after"] - evidence["counter_before"],
     }
     return evidence
 
@@ -190,6 +211,10 @@ def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> st
     if evidence.get("kind") == "token-observation" and (evidence.get("delta_observed") or evidence.get("transfer_succeeded")):
         return "execution"
     if evidence.get("kind") == "liveness-observation" and (evidence.get("stuck_observed") or evidence.get("progress_observed") or evidence.get("action_succeeded")):
+        return "execution"
+    if evidence.get("kind") == "cross-chain-observation" and (evidence.get("replay_observed") or evidence.get("delta_observed")):
+        return "authority"
+    if evidence.get("kind") == "cross-chain-observation" and evidence.get("action_succeeded"):
         return "execution"
     text = " ".join(
         [
@@ -317,6 +342,14 @@ def classify_failure_stage(proof: dict, runtime: dict, blockers: list[str]) -> t
         if evidence.get("action_succeeded"):
             return "transition", None, "liveness-action-path"
         return "sequence", 1, "liveness-call-path"
+    if evidence.get("kind") == "cross-chain-observation":
+        if not evidence.get("action_attempted"):
+            return "setup", None, "cross-chain-read-path"
+        if evidence.get("replay_observed") or evidence.get("delta_observed"):
+            return "assertion", None, "observed-cross-chain-message-acceptance"
+        if evidence.get("action_succeeded"):
+            return "transition", None, "cross-chain-message-path"
+        return "sequence", 1, "cross-chain-call-path"
     joined = " ".join(notes + blockers).lower()
     sequence = sequence_nodes(proof)
     assertions = assertion_nodes(proof)

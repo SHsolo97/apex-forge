@@ -532,7 +532,7 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
         ],
         "transaction_sequence": transaction_sequence,
         "proof_state": "contradiction-planned",
-        "real_execution_mode": ("oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else ("token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else ("liveness-observation" if is_liveness_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else ("accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder")))),
+        "real_execution_mode": "oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "cross-chain-observation" if is_cross_chain_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "liveness-observation" if is_liveness_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder",
         "proof_plan_state": proof_plan_state(candidate, transaction_sequence, success_assertions),
         "project_files": {
             "test_file": str(test_file),
@@ -691,6 +691,27 @@ def is_liveness_candidate(manifest_entry: dict) -> bool:
         or "lifecycle and settlement timing" in fronts
         or ("inv-lifecycle" in invariants and any(term in text for term in ("queue", "claim", "settle", "finalize", "unlock", "liveness", "grief")))
         or any(term in text for term in ("queue", "claim", "settle", "finalize", "unlock", "pending", "stuck", "liveness", "grief"))
+    )
+
+
+def is_cross_chain_candidate(manifest_entry: dict) -> bool:
+    fronts = set(manifest_entry.get("fronts", []))
+    invariants = set(manifest_entry.get("affected_invariants", []))
+    text = " ".join(
+        manifest_entry.get("fronts", [])
+        + manifest_entry.get("affected_invariants", [])
+        + [
+            manifest_entry.get("target_end_state", ""),
+            manifest_entry.get("exploit_hypothesis", ""),
+            manifest_entry.get("attacker_objective", ""),
+            " ".join(manifest_entry.get("target_contracts", [])),
+        ]
+    ).lower()
+    return (
+        "cross-chain messaging" in fronts
+        or ("inv-integrations" in invariants and any(term in text for term in ("bridge", "message", "origin", "replay", "layerzero", "wormhole", "ccip")))
+        or ("inv-authority" in invariants and any(term in text for term in ("origin", "message", "replay", "bridge")))
+        or any(term in text for term in ("cross-chain", "bridge", "message", "origin", "replay", "layerzero", "wormhole", "ccip", "lzreceive"))
     )
 
 
@@ -961,6 +982,68 @@ struct LivenessSnapshot {
 '''
 
 
+def render_cross_chain_helpers(manifest_entry: dict) -> str:
+    if not is_cross_chain_candidate(manifest_entry):
+        return ""
+    return '''
+error ApexCrossChainObservation(
+    uint256 counterBefore,
+    uint256 counterAfter,
+    uint256 actionAttempted,
+    uint256 actionSucceeded,
+    uint256 deltaObserved,
+    uint256 replayObserved
+);
+
+struct CrossChainSnapshot {
+    bool readSucceeded;
+    uint256 counter;
+}
+
+    function _readCrossChainUint(address target, bytes4 selector) internal view returns (bool, uint256) {
+        (bool ok, bytes memory data) = target.staticcall(abi.encodeWithSelector(selector));
+        if (!ok || data.length < 32) {
+            return (false, 0);
+        }
+        return (true, abi.decode(data, (uint256)));
+    }
+
+    function _snapshotCrossChain(address target) internal view returns (CrossChainSnapshot memory snapshot) {
+        snapshot.readSucceeded = false;
+        (snapshot.readSucceeded, snapshot.counter) = _readCrossChainUint(target, bytes4(keccak256("messageCount()")));
+        if (snapshot.readSucceeded) {
+            return snapshot;
+        }
+        (snapshot.readSucceeded, snapshot.counter) = _readCrossChainUint(target, bytes4(keccak256("processedCount()")));
+        if (snapshot.readSucceeded) {
+            return snapshot;
+        }
+        (snapshot.readSucceeded, snapshot.counter) = _readCrossChainUint(target, bytes4(keccak256("receivedCount()")));
+        if (snapshot.readSucceeded) {
+            return snapshot;
+        }
+        (snapshot.readSucceeded, snapshot.counter) = _readCrossChainUint(target, bytes4(keccak256("nonce()")));
+    }
+
+    function _exerciseCrossChainPath(address target) internal returns (bool attempted, bool succeeded) {
+        attempted = true;
+        (bool ok,) = target.call(abi.encodeWithSignature("receiveMessage(bytes)", bytes("apex")));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("receiveMessage(bytes32,uint16,bytes)", bytes32(uint256(1)), uint16(1), bytes("apex")));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("processMessage(bytes)", bytes("apex")));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("handle(uint32,bytes32,bytes)", uint32(1), bytes32(uint256(1)), bytes("apex")));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("lzReceive(uint16,bytes,uint64,bytes)", uint16(1), bytes("apex"), uint64(1), bytes("apex")));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("handleMessage(bytes)", bytes("apex")));
+        if (ok) return (true, true);
+        return (true, false);
+    }
+'''
+
+
 def render_sequence_functions(manifest_entry: dict) -> str:
     steps = manifest_entry.get("transaction_sequence", [])
     functions = []
@@ -968,9 +1051,10 @@ def render_sequence_functions(manifest_entry: dict) -> str:
     oracle_candidate = is_oracle_candidate(manifest_entry)
     token_candidate = is_token_candidate(manifest_entry)
     liveness_candidate = is_liveness_candidate(manifest_entry)
+    cross_chain_candidate = is_cross_chain_candidate(manifest_entry)
     for index, step in enumerate(steps, start=1):
         fn_name = f"_step{index}"
-        if (accounting_candidate or oracle_candidate or token_candidate or liveness_candidate) and index == 1:
+        if (accounting_candidate or oracle_candidate or token_candidate or liveness_candidate or cross_chain_candidate) and index == 1:
             functions.append(
                 f'''    function {fn_name}() internal {{
         if (primaryTarget == address(0)) {{
@@ -980,7 +1064,7 @@ def render_sequence_functions(manifest_entry: dict) -> str:
     }}'''
             )
             continue
-        if accounting_candidate or oracle_candidate or token_candidate or liveness_candidate:
+        if accounting_candidate or oracle_candidate or token_candidate or liveness_candidate or cross_chain_candidate:
             functions.append(
                 f'''    function {fn_name}() internal {{
         // {escape_solidity_string(step)}
@@ -1101,6 +1185,31 @@ def render_liveness_execution() -> str:
         );'''
 
 
+def render_cross_chain_execution() -> str:
+    return '''        if (primaryTarget == address(0)) {
+            revert AssertionFailed("cross-chain harness requires a bound primary target");
+        }
+
+        CrossChainSnapshot memory beforeState = _snapshotCrossChain(primaryTarget);
+        if (!beforeState.readSucceeded) {
+            revert AssertionFailed("cross-chain harness could not read a message progress value");
+        }
+
+        (bool actionAttempted, bool actionSucceeded) = _exerciseCrossChainPath(primaryTarget);
+        CrossChainSnapshot memory afterState = _snapshotCrossChain(primaryTarget);
+        bool deltaObserved = afterState.readSucceeded && beforeState.counter != afterState.counter;
+        bool replayObserved = actionAttempted && actionSucceeded && deltaObserved;
+
+        revert ApexCrossChainObservation(
+            beforeState.counter,
+            afterState.counter,
+            actionAttempted ? 1 : 0,
+            actionSucceeded ? 1 : 0,
+            deltaObserved ? 1 : 0,
+            replayObserved ? 1 : 0
+        );'''
+
+
 def render_test_contract(item: dict, manifest_entry: dict) -> str:
     candidate = item["candidate"]
     ranking = item["ranking"]
@@ -1119,6 +1228,7 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     oracle_candidate = is_oracle_candidate(manifest_entry)
     token_candidate = is_token_candidate(manifest_entry)
     liveness_candidate = is_liveness_candidate(manifest_entry)
+    cross_chain_candidate = is_cross_chain_candidate(manifest_entry)
     sequence_invocations = "\n".join(
         f"        _step{index}();" for index, _ in enumerate(manifest_entry.get("transaction_sequence", []), start=1)
     ) or "        revert AssertionFailed(\"sequence placeholder: no transaction sequence generated\");"
@@ -1138,6 +1248,8 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     ])
     if oracle_candidate:
         execution_block = render_oracle_execution()
+    elif cross_chain_candidate:
+        execution_block = render_cross_chain_execution()
     elif token_candidate:
         execution_block = render_token_execution()
     elif liveness_candidate:
@@ -1150,6 +1262,7 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     oracle_helpers = render_oracle_helpers(manifest_entry)
     token_helpers = render_token_helpers(manifest_entry)
     liveness_helpers = render_liveness_helpers(manifest_entry)
+    cross_chain_helpers = render_cross_chain_helpers(manifest_entry)
     return f'''// SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
@@ -1159,7 +1272,7 @@ contract {contract_name} {{
     string internal constant CANDIDATE_ID = "{candidate_id}";
     string internal constant TARGET_END_STATE = "{target_end_state}";
 
-{accounting_helpers}{oracle_helpers}{token_helpers}{liveness_helpers}
+{accounting_helpers}{oracle_helpers}{token_helpers}{liveness_helpers}{cross_chain_helpers}
 {render_declarations(manifest_entry.get("resolved_target_contracts", []))}
 
     function setUp() public {{

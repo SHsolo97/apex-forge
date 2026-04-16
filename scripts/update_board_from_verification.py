@@ -201,6 +201,16 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
             updated.setdefault("pressure_signals", []).append("observed-progress-state")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed liveness path into measurable stuck-state impact")
+    elif evidence.get("kind") == "cross-chain-observation":
+        updated.setdefault("observed_evidence", []).append(evidence)
+        if evidence.get("action_succeeded"):
+            updated.setdefault("state_transition_targets", []).append("observed-cross-chain-message-path")
+            updated.setdefault("pressure_signals", []).append("observed-cross-chain-message")
+        if evidence.get("replay_observed") or evidence.get("delta_observed"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed cross-chain message acceptance")
+            updated.setdefault("pressure_signals", []).append("observed-cross-chain-acceptance")
+        else:
+            updated.setdefault("setup_requirements", []).append("convert observed cross-chain path into measurable unauthorized state impact")
 
     updated["setup_requirements"] = sorted(set(updated.get("setup_requirements", [])))
     updated["state_transition_targets"] = sorted(set(updated.get("state_transition_targets", [])))
