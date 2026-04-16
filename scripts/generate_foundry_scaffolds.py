@@ -509,6 +509,8 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
     success_assertions = build_assertions(candidate, transaction_sequence, family_view)
     variant = candidate_variant(candidate)
     attempt_key = candidate_attempt_key(candidate)
+    observed_evidence = (candidate.get("observed_evidence") or [])[-1] if candidate.get("observed_evidence") else {}
+    conversion_mode = bool(((candidate.get("candidate_lineage") or {}).get("sibling_focus")) and observed_evidence)
     return {
         "candidate_id": candidate["id"],
         "candidate_variant": variant,
@@ -533,6 +535,7 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
         "resolved_blockers": candidate.get("resolved_blockers", []),
         "prerequisites": candidate.get("prerequisites", []),
         "family_view": family_view,
+        "observed_evidence": observed_evidence,
         "setup_steps": build_setup_steps(candidate, resolved_contracts, family_view),
         "state_transition_targets": candidate.get("state_transition_targets", []),
         "attack_steps": build_attack_steps(candidate, resolved_contracts, transaction_sequence, family_view),
@@ -549,8 +552,8 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
             "transaction ordering control as needed",
         ],
         "transaction_sequence": transaction_sequence,
-        "proof_state": "contradiction-planned",
-        "real_execution_mode": "oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "mev-observation" if is_mev_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "cross-chain-observation" if is_cross_chain_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "liveness-observation" if is_liveness_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder",
+        "proof_state": "conversion-planned" if conversion_mode else "contradiction-planned",
+        "real_execution_mode": "mev-conversion-observation" if conversion_mode and is_mev_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "mev-observation" if is_mev_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "cross-chain-observation" if is_cross_chain_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "liveness-observation" if is_liveness_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder",
         "proof_plan_state": proof_plan_state(candidate, transaction_sequence, success_assertions),
         "project_files": {
             "test_file": str(test_file),
@@ -1038,6 +1041,14 @@ error ApexMevObservation(
     uint256 orderingObserved
 );
 
+error ApexMevConversionObservation(
+    uint256 signalBefore,
+    uint256 signalAfter,
+    uint256 alternateAfter,
+    uint256 orderingObserved,
+    uint256 conversionReady
+);
+
 struct MevSnapshot {
     bool readSucceeded;
     uint256 signal;
@@ -1315,10 +1326,44 @@ def render_liveness_execution() -> str:
 
 
 def render_mev_execution(manifest_entry: dict) -> str:
+    conversion_mode = manifest_entry.get("real_execution_mode") == "mev-conversion-observation"
     resolved = manifest_entry.get("resolved_target_contracts", [])
     deployable = next((c for c in resolved if c.get("resolved") and c.get("deployable")), None)
     if deployable:
         contract_name = deployable["name"]
+        if conversion_mode:
+            return f'''        if (primaryTarget == address(0)) {{
+            revert AssertionFailed("mev conversion harness requires a bound primary target");
+        }}
+
+        MevSnapshot memory beforeState = _snapshotMev(primaryTarget);
+        if (!beforeState.readSucceeded) {{
+            revert AssertionFailed("mev conversion harness could not read an ordering-sensitive signal");
+        }}
+
+        (bool firstAttempted, bool firstSucceeded) = _exerciseFirstMevPath(primaryTarget);
+        MevSnapshot memory midState = _snapshotMev(primaryTarget);
+        (bool secondAttempted, bool secondSucceeded) = _exerciseSecondMevPath(primaryTarget);
+        MevSnapshot memory afterState = _snapshotMev(primaryTarget);
+
+        {contract_name} shadowTarget = new {contract_name}();
+        _exerciseSecondMevPath(address(shadowTarget));
+        _exerciseFirstMevPath(address(shadowTarget));
+        MevSnapshot memory alternateState = _snapshotMev(address(shadowTarget));
+        bool orderingObserved = afterState.readSucceeded && alternateState.readSucceeded && afterState.signal != alternateState.signal;
+        bool conversionReady = orderingObserved && (afterState.signal != beforeState.signal || alternateState.signal != beforeState.signal);
+
+        if (!firstAttempted && !secondAttempted) {{
+            revert AssertionFailed("mev conversion harness could not attempt any ordering path");
+        }}
+
+        revert ApexMevConversionObservation(
+            beforeState.signal,
+            afterState.signal,
+            alternateState.signal,
+            orderingObserved ? 1 : 0,
+            conversionReady ? 1 : 0
+        );'''
         return f'''        if (primaryTarget == address(0)) {{
             revert AssertionFailed("mev harness requires a bound primary target");
         }}
@@ -1350,6 +1395,34 @@ def render_mev_execution(manifest_entry: dict) -> str:
             secondAttempted ? 1 : 0,
             secondSucceeded ? 1 : 0,
             orderingObserved ? 1 : 0
+        );'''
+    if conversion_mode:
+        return '''        if (primaryTarget == address(0)) {
+            revert AssertionFailed("mev conversion harness requires a bound primary target");
+        }
+
+        MevSnapshot memory beforeState = _snapshotMev(primaryTarget);
+        if (!beforeState.readSucceeded) {
+            revert AssertionFailed("mev conversion harness could not read an ordering-sensitive signal");
+        }
+
+        (bool firstAttempted, bool firstSucceeded) = _exerciseFirstMevPath(primaryTarget);
+        MevSnapshot memory midState = _snapshotMev(primaryTarget);
+        (bool secondAttempted, bool secondSucceeded) = _exerciseSecondMevPath(primaryTarget);
+        MevSnapshot memory afterState = _snapshotMev(primaryTarget);
+        bool orderingObserved = firstSucceeded && secondSucceeded && beforeState.signal != midState.signal && midState.signal != afterState.signal;
+        bool conversionReady = orderingObserved && afterState.signal != beforeState.signal;
+
+        if (!firstAttempted && !secondAttempted) {
+            revert AssertionFailed("mev conversion harness could not attempt any ordering path");
+        }
+
+        revert ApexMevConversionObservation(
+            beforeState.signal,
+            afterState.signal,
+            afterState.signal,
+            orderingObserved ? 1 : 0,
+            conversionReady ? 1 : 0
         );'''
     return '''        if (primaryTarget == address(0)) {
             revert AssertionFailed("mev harness requires a bound primary target");

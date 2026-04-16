@@ -64,6 +64,7 @@ STATE_REACHED_VARIANTS = {
     "cross-chain-acceptance-observed": "cross-chain-acceptance-impact-deepening",
     "cross-chain-path-executed": "cross-chain-path-deepening",
     "ordering-delta-observed": "ordering-assertion-deepening",
+    "ordering-extraction-conversion-observed": "ordering-impact-conversion-deepening",
     "ordering-path-executed": "ordering-path-deepening",
 }
 
@@ -182,6 +183,11 @@ def contradiction_for_rejection(rejection: dict) -> tuple[str, str]:
     state_reached = evidence.get("state_reached") or ((rejection.get("trace_summary") or {}).get("state_reached"))
     failed_node = rejection.get("failed_node") or ""
 
+    if state_reached == "ordering-extraction-conversion-observed" or failed_node == "observed-ordering-extraction-conversion":
+        return (
+            f"contr-proof-ordering-conversion-{candidate_id}",
+            f"Proof attempt for {candidate_id} converted an ordering delta into a stronger extraction-oriented conversion signal that still needs final exploit proof.",
+        )
     if state_reached == "ordering-delta-observed" or failed_node == "observed-ordering-delta":
         return (
             f"contr-proof-ordering-delta-{candidate_id}",
@@ -399,6 +405,17 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
             updated.setdefault("pressure_signals", []).append("variant-cross-chain-acceptance")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed cross-chain path into measurable unauthorized state impact")
+    elif evidence.get("kind") == "mev-conversion-observation":
+        updated.setdefault("observed_evidence", []).append(evidence)
+        if evidence.get("ordering_observed"):
+            updated.setdefault("state_transition_targets", []).append("observed-mev-conversion-path")
+            updated.setdefault("pressure_signals", []).append("observed-mev-conversion")
+        if evidence.get("conversion_ready"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed ordering conversion signal")
+            updated.setdefault("pressure_signals", []).append("observed-ordering-conversion")
+            updated.setdefault("pressure_signals", []).append("variant-ordering-conversion")
+        else:
+            updated.setdefault("setup_requirements", []).append("convert the ordering conversion signal into a concrete extraction or user-loss proof")
     elif evidence.get("kind") == "mev-observation":
         updated.setdefault("observed_evidence", []).append(evidence)
         if evidence.get("first_succeeded") or evidence.get("second_succeeded"):

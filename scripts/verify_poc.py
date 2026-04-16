@@ -28,6 +28,7 @@ TOKEN_OBSERVATION_RE = re.compile(r"ApexTokenObservation\(([^)]*)\)")
 LIVENESS_OBSERVATION_RE = re.compile(r"ApexLivenessObservation\(([^)]*)\)")
 CROSS_CHAIN_OBSERVATION_RE = re.compile(r"ApexCrossChainObservation\(([^)]*)\)")
 MEV_OBSERVATION_RE = re.compile(r"ApexMevObservation\(([^)]*)\)")
+MEV_CONVERSION_OBSERVATION_RE = re.compile(r"ApexMevConversionObservation\(([^)]*)\)")
 
 
 def parse_execution_evidence(notes: list[str]) -> dict:
@@ -140,6 +141,26 @@ def parse_execution_evidence(notes: list[str]) -> dict:
                 "counter": evidence["counter_after"] - evidence["counter_before"],
             }
             return evidence
+    match = MEV_CONVERSION_OBSERVATION_RE.search(joined)
+    if match:
+        try:
+            values = [int(part.strip()) for part in match.group(1).split(",")]
+        except ValueError:
+            values = []
+        if len(values) == 5:
+            evidence = {
+                "kind": "mev-conversion-observation",
+                "signal_before": values[0],
+                "signal_after": values[1],
+                "alternate_after": values[2],
+                "ordering_observed": bool(values[3]),
+                "conversion_ready": bool(values[4]),
+            }
+            evidence["observed_deltas"] = {
+                "primary_path": evidence["signal_after"] - evidence["signal_before"],
+                "alternate_path": evidence["alternate_after"] - evidence["signal_before"],
+            }
+            return evidence
     match = MEV_OBSERVATION_RE.search(joined)
     if not match:
         return {}
@@ -188,6 +209,7 @@ def execution_signal_category(evidence: dict) -> str:
         "liveness-observation": "liveness-state",
         "cross-chain-observation": "message-validation",
         "mev-observation": "ordering-state",
+        "mev-conversion-observation": "ordering-conversion",
     }
     return mapping.get(kind, "unknown")
 
@@ -243,6 +265,11 @@ def state_reached_from_evidence(evidence: dict, failure_stage: str) -> str:
             return "cross-chain-path-executed"
         if evidence.get("action_attempted"):
             return "cross-chain-path-attempted"
+    if kind == "mev-conversion-observation":
+        if evidence.get("conversion_ready"):
+            return "ordering-extraction-conversion-observed"
+        if evidence.get("ordering_observed"):
+            return "ordering-delta-observed"
     if kind == "mev-observation":
         if evidence.get("ordering_observed"):
             return "ordering-delta-observed"
@@ -403,6 +430,10 @@ def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> st
         return "authority"
     if evidence.get("kind") == "cross-chain-observation" and evidence.get("action_succeeded"):
         return "execution"
+    if evidence.get("kind") == "mev-conversion-observation" and evidence.get("conversion_ready"):
+        return "execution"
+    if evidence.get("kind") == "mev-conversion-observation" and evidence.get("ordering_observed"):
+        return "sequencing"
     if evidence.get("kind") == "mev-observation" and evidence.get("ordering_observed"):
         return "sequencing"
     if evidence.get("kind") == "mev-observation" and (evidence.get("first_succeeded") or evidence.get("second_succeeded")):
@@ -541,6 +572,12 @@ def classify_failure_stage(proof: dict, runtime: dict, blockers: list[str]) -> t
         if evidence.get("action_succeeded"):
             return "transition", None, "cross-chain-message-path"
         return "sequence", 1, "cross-chain-call-path"
+    if evidence.get("kind") == "mev-conversion-observation":
+        if evidence.get("conversion_ready"):
+            return "assertion", None, "observed-ordering-extraction-conversion"
+        if evidence.get("ordering_observed"):
+            return "transition", None, "ordering-conversion-path"
+        return "sequence", 1, "mev-conversion-path"
     if evidence.get("kind") == "mev-observation":
         if not evidence.get("read_succeeded"):
             return "setup", None, "mev-read-path"
