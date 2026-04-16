@@ -97,6 +97,7 @@ def failure_history_entry(rejection: dict) -> dict:
         "recommended_refinement": rejection.get("recommended_refinement"),
         "candidate_variant": rejection.get("candidate_variant", "primary"),
         "progress": rejection.get("progress", {}),
+        "execution_evidence": rejection.get("execution_evidence", {}),
     }
 
 
@@ -142,6 +143,7 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
         updated.setdefault("falsification_conditions", []).append(f"Falsify if refinement fails again: {refinement}")
 
     stage = rejection.get("failure_stage") or "unknown"
+    evidence = rejection.get("execution_evidence", {}) or {}
     if stage == "setup":
         updated.setdefault("setup_requirements", []).append("Deepen environment and fixture reconstruction before retrying.")
     elif stage == "sequence":
@@ -153,10 +155,23 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
     elif stage == "assertion":
         updated.setdefault("assertion_targets", []).append("tighten end-state assertion around the reached state")
 
+    if evidence.get("kind") == "accounting-observation":
+        updated.setdefault("observed_evidence", []).append(evidence)
+        if evidence.get("action_succeeded"):
+            updated.setdefault("state_transition_targets", []).append("observed-accounting-state-delta")
+            updated.setdefault("pressure_signals", []).append("observed-live-state-transition")
+        if evidence.get("delta_observed"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed accounting delta")
+            updated.setdefault("pressure_signals", []).append("observed-accounting-delta")
+        else:
+            updated.setdefault("setup_requirements", []).append("convert observed call path into measurable accounting delta")
+
     updated["setup_requirements"] = sorted(set(updated.get("setup_requirements", [])))
     updated["state_transition_targets"] = sorted(set(updated.get("state_transition_targets", [])))
     updated["assertion_targets"] = sorted(set(updated.get("assertion_targets", [])))
     updated["falsification_conditions"] = sorted(set(updated.get("falsification_conditions", [])))
+    if updated.get("observed_evidence"):
+        updated["observed_evidence"] = updated.get("observed_evidence", [])[-5:]
     updated["pressure_signals"] = sorted(set(updated.get("pressure_signals", [])))
     if branch_mode:
         classification = progress_classification(rejection)

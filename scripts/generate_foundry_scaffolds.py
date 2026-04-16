@@ -532,6 +532,7 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
         ],
         "transaction_sequence": transaction_sequence,
         "proof_state": "contradiction-planned",
+        "real_execution_mode": "accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder",
         "proof_plan_state": proof_plan_state(candidate, transaction_sequence, success_assertions),
         "project_files": {
             "test_file": str(test_file),
@@ -567,6 +568,7 @@ def render_declarations(resolved_contracts: list[dict]) -> str:
         else:
             declarations.append(f"    address internal {camel_case(contract['name'])}Target;")
     declarations.extend([
+        "    address internal primaryTarget;",
         "    address internal attacker;",
         "    address internal victim;",
     ])
@@ -578,12 +580,16 @@ def render_setup_body(manifest_entry: dict) -> str:
         "        attacker = address(0xA11CE);",
         "        victim = address(0xB0B);",
     ]
+    primary_target_set = False
     for contract in manifest_entry.get("resolved_target_contracts", []):
         if not contract.get("resolved"):
             lines.append(f"        // TODO: locate and bind {contract['name']} from the target workspace.")
             continue
         if contract.get("deployable"):
             lines.append(f"        {camel_case(contract['name'])} = new {contract['name']}();")
+            if not primary_target_set:
+                lines.append(f"        primaryTarget = address({camel_case(contract['name'])});")
+                primary_target_set = True
             lines.append(f"        // Deployed from {contract['workspace_relative_path']}.")
         elif contract.get("constructor_signature"):
             lines.append(
@@ -602,11 +608,130 @@ def render_comment_block(items: list[str], prefix: str = "        // - ") -> str
     return "\n".join(f"{prefix}{item}" for item in items) or f"{prefix}none recorded"
 
 
+def is_accounting_candidate(manifest_entry: dict) -> bool:
+    fronts = set(manifest_entry.get("fronts", []))
+    invariants = set(manifest_entry.get("affected_invariants", []))
+    text = " ".join(
+        manifest_entry.get("fronts", [])
+        + manifest_entry.get("affected_invariants", [])
+        + [
+            manifest_entry.get("target_end_state", ""),
+            manifest_entry.get("exploit_hypothesis", ""),
+            manifest_entry.get("attacker_objective", ""),
+        ]
+    ).lower()
+    return (
+        "accounting and solvency" in fronts
+        or "inv-accounting" in invariants
+        or any(term in text for term in ("accounting", "solvency", "share", "asset", "vault", "redeem", "withdraw"))
+    )
+
+
+def render_accounting_helpers(manifest_entry: dict) -> str:
+    if not is_accounting_candidate(manifest_entry):
+        return ""
+    return '''
+error ApexAccountingObservation(
+    uint256 assetsBefore,
+    uint256 assetsAfter,
+    uint256 supplyBefore,
+    uint256 supplyAfter,
+    uint256 attackerBefore,
+    uint256 attackerAfter,
+    uint256 actionAttempted,
+    uint256 actionSucceeded,
+    uint256 deltaObserved
+);
+
+struct AccountingSnapshot {
+    uint256 totalAssets;
+    uint256 totalSupply;
+    uint256 attackerBalance;
+}
+
+    function _readUint(address target, bytes4 selector) internal view returns (bool, uint256) {
+        (bool ok, bytes memory data) = target.staticcall(abi.encodeWithSelector(selector));
+        if (!ok || data.length < 32) {
+            return (false, 0);
+        }
+        return (true, abi.decode(data, (uint256)));
+    }
+
+    function _readBalanceOf(address target, address owner) internal view returns (bool, uint256) {
+        (bool ok, bytes memory data) = target.staticcall(abi.encodeWithSignature("balanceOf(address)", owner));
+        if (!ok || data.length < 32) {
+            return (false, 0);
+        }
+        return (true, abi.decode(data, (uint256)));
+    }
+
+    function _snapshotAccounting(address target) internal view returns (AccountingSnapshot memory snapshot) {
+        (, snapshot.totalAssets) = _readUint(target, bytes4(keccak256("totalAssets()")));
+        (, snapshot.totalSupply) = _readUint(target, bytes4(keccak256("totalSupply()")));
+        (, snapshot.attackerBalance) = _readBalanceOf(target, attacker);
+    }
+
+    function _callUintAddress(address target, string memory signature, uint256 amount, address receiver) internal returns (bool) {
+        (bool ok,) = target.call(abi.encodeWithSignature(signature, amount, receiver));
+        return ok;
+    }
+
+    function _callUint(address target, string memory signature, uint256 amount) internal returns (bool) {
+        (bool ok,) = target.call(abi.encodeWithSignature(signature, amount));
+        return ok;
+    }
+
+    function _callUintAddressAddress(address target, string memory signature, uint256 amount, address receiver, address owner) internal returns (bool) {
+        (bool ok,) = target.call(abi.encodeWithSignature(signature, amount, receiver, owner));
+        return ok;
+    }
+
+    function _exerciseAccountingPath(address target) internal returns (bool attempted, bool succeeded) {
+        attempted = true;
+        if (_callUintAddress(target, "deposit(uint256,address)", 1, attacker)) return (true, true);
+        if (_callUint(target, "deposit(uint256)", 1)) return (true, true);
+        if (_callUintAddress(target, "mint(uint256,address)", 1, attacker)) return (true, true);
+        if (_callUint(target, "mint(uint256)", 1)) return (true, true);
+        if (_callUintAddressAddress(target, "withdraw(uint256,address,address)", 1, attacker, attacker)) return (true, true);
+        if (_callUintAddress(target, "withdraw(uint256,address)", 1, attacker)) return (true, true);
+        if (_callUint(target, "withdraw(uint256)", 1)) return (true, true);
+        if (_callUintAddressAddress(target, "redeem(uint256,address,address)", 1, attacker, attacker)) return (true, true);
+        if (_callUintAddress(target, "redeem(uint256,address)", 1, attacker)) return (true, true);
+        if (_callUint(target, "redeem(uint256)", 1)) return (true, true);
+        return (true, false);
+    }
+
+    function _observedAccountingDelta(AccountingSnapshot memory beforeState, AccountingSnapshot memory afterState) internal pure returns (bool) {
+        return beforeState.totalAssets != afterState.totalAssets
+            || beforeState.totalSupply != afterState.totalSupply
+            || beforeState.attackerBalance != afterState.attackerBalance;
+    }
+'''
+
+
 def render_sequence_functions(manifest_entry: dict) -> str:
     steps = manifest_entry.get("transaction_sequence", [])
     functions = []
+    accounting_candidate = is_accounting_candidate(manifest_entry)
     for index, step in enumerate(steps, start=1):
         fn_name = f"_step{index}"
+        if accounting_candidate and index == 1:
+            functions.append(
+                f'''    function {fn_name}() internal {{
+        if (primaryTarget == address(0)) {{
+            revert AssertionFailed("missing primary target for accounting harness");
+        }}
+        // {escape_solidity_string(step)}
+    }}'''
+            )
+            continue
+        if accounting_candidate:
+            functions.append(
+                f'''    function {fn_name}() internal {{
+        // {escape_solidity_string(step)}
+    }}'''
+            )
+            continue
         functions.append(
             f'''    function {fn_name}() internal {{
         // {escape_solidity_string(step)}
@@ -614,6 +739,33 @@ def render_sequence_functions(manifest_entry: dict) -> str:
     }}'''
         )
     return "\n\n".join(functions)
+
+
+def render_accounting_execution() -> str:
+    return '''        if (primaryTarget == address(0)) {
+            revert AssertionFailed("accounting harness requires a bound primary target");
+        }
+
+        AccountingSnapshot memory beforeState = _snapshotAccounting(primaryTarget);
+        (bool actionAttempted, bool actionSucceeded) = _exerciseAccountingPath(primaryTarget);
+        AccountingSnapshot memory afterState = _snapshotAccounting(primaryTarget);
+        bool deltaObserved = _observedAccountingDelta(beforeState, afterState);
+
+        if (!actionAttempted) {
+            revert AssertionFailed("accounting harness could not attempt any target action");
+        }
+
+        revert ApexAccountingObservation(
+            beforeState.totalAssets,
+            afterState.totalAssets,
+            beforeState.totalSupply,
+            afterState.totalSupply,
+            beforeState.attackerBalance,
+            afterState.attackerBalance,
+            actionAttempted ? 1 : 0,
+            actionSucceeded ? 1 : 0,
+            deltaObserved ? 1 : 0
+        );'''
 
 
 def render_test_contract(item: dict, manifest_entry: dict) -> str:
@@ -630,6 +782,7 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     objective = escape_solidity_string(candidate.get("attacker_objective", ""))
     imports = render_imports(manifest_entry.get("resolved_target_contracts", []))
     import_block = f"{imports}\n\n" if imports else ""
+    accounting_candidate = is_accounting_candidate(manifest_entry)
     sequence_invocations = "\n".join(
         f"        _step{index}();" for index, _ in enumerate(manifest_entry.get("transaction_sequence", []), start=1)
     ) or "        revert AssertionFailed(\"sequence placeholder: no transaction sequence generated\");"
@@ -647,6 +800,11 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
         f"sibling count: {family_view.get('sibling_count', 0)}",
         *[f"sibling failed node: {node}" for node in family_view.get('sibling_failed_nodes', [])[:3]],
     ])
+    if accounting_candidate:
+        execution_block = render_accounting_execution()
+    else:
+        execution_block = sequence_invocations + "\n\n        // Success assertions to replace placeholder logic:\n" + assertion_lines + "\n\n        // Falsification conditions to keep in mind while hardening:\n" + falsification_lines + "\n        revert AssertionFailed(\"assertion placeholder: implement protocol end-state checks\");"
+    accounting_helpers = render_accounting_helpers(manifest_entry)
     return f'''// SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
@@ -656,6 +814,7 @@ contract {contract_name} {{
     string internal constant CANDIDATE_ID = "{candidate_id}";
     string internal constant TARGET_END_STATE = "{target_end_state}";
 
+{accounting_helpers}
 {render_declarations(manifest_entry.get("resolved_target_contracts", []))}
 
     function setUp() public {{
@@ -686,20 +845,12 @@ contract {contract_name} {{
         // Transaction sequence:
 {render_comment_block(manifest_entry.get("transaction_sequence", []))}
 
-{sequence_invocations}
-
-        // Success assertions to replace placeholder logic:
-{assertion_lines}
-
-        // Falsification conditions to keep in mind while hardening:
-{falsification_lines}
-        revert AssertionFailed("assertion placeholder: implement protocol end-state checks");
+{execution_block}
     }}
 
 {render_sequence_functions(manifest_entry)}
 }}
 '''
-
 
 def write_foundry_project(output_dir: Path, workspace: Path) -> None:
     foundry_toml = output_dir / "foundry.toml"

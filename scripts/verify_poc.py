@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -19,6 +20,40 @@ PLACEHOLDER_MARKERS = (
     "implement _step",
     "assertion placeholder",
 )
+
+
+ACCOUNTING_OBSERVATION_RE = re.compile(r"ApexAccountingObservation\(([^)]*)\)")
+
+
+def parse_execution_evidence(notes: list[str]) -> dict:
+    joined = " ".join(notes)
+    match = ACCOUNTING_OBSERVATION_RE.search(joined)
+    if not match:
+        return {}
+    try:
+        values = [int(part.strip()) for part in match.group(1).split(",")]
+    except ValueError:
+        return {}
+    if len(values) != 9:
+        return {}
+    evidence = {
+        "kind": "accounting-observation",
+        "assets_before": values[0],
+        "assets_after": values[1],
+        "supply_before": values[2],
+        "supply_after": values[3],
+        "attacker_before": values[4],
+        "attacker_after": values[5],
+        "action_attempted": bool(values[6]),
+        "action_succeeded": bool(values[7]),
+        "delta_observed": bool(values[8]),
+    }
+    evidence["observed_deltas"] = {
+        "total_assets": evidence["assets_after"] - evidence["assets_before"],
+        "total_supply": evidence["supply_after"] - evidence["supply_before"],
+        "attacker_balance": evidence["attacker_after"] - evidence["attacker_before"],
+    }
+    return evidence
 
 
 STAGE_DEPTH = {
@@ -81,6 +116,9 @@ def classify_result(entry: dict) -> tuple[str, list[str]]:
 
 
 def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> str:
+    evidence = parse_execution_evidence(runtime.get("notes", []) or [])
+    if evidence.get("kind") == "accounting-observation" and (evidence.get("delta_observed") or evidence.get("action_succeeded")):
+        return "economics"
     text = " ".join(
         [
             proof.get("target_end_state", ""),
@@ -170,6 +208,15 @@ def suggested_refinement(stage: str, node: str | None, step_index: int | None) -
 
 def classify_failure_stage(proof: dict, runtime: dict, blockers: list[str]) -> tuple[str, int | None, str | None]:
     notes = runtime.get("notes", []) or []
+    evidence = parse_execution_evidence(notes)
+    if evidence.get("kind") == "accounting-observation":
+        if not evidence.get("action_attempted"):
+            return "setup", None, "accounting-harness"
+        if evidence.get("delta_observed"):
+            return "assertion", None, "observed-accounting-delta"
+        if evidence.get("action_succeeded"):
+            return "transition", None, "accounting-state-transition"
+        return "sequence", 1, "accounting-call-path"
     joined = " ".join(notes + blockers).lower()
     sequence = sequence_nodes(proof)
     assertions = assertion_nodes(proof)
@@ -266,6 +313,7 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
     artifact_path = runtime.get("artifact_path") or test_file
     failure_stage, failed_step_index, failed_node = classify_failure_stage(proof, runtime, blockers)
 
+    execution_evidence = parse_execution_evidence(runtime.get("notes", []) or [])
     progress = progress_assessment(proof, status, failure_stage)
     verified = None
     submission = None
@@ -279,6 +327,7 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
             "status": "verified",
             "artifact_path": artifact_path,
             "progress": progress,
+            "execution_evidence": execution_evidence,
             "evidence": {
                 "test_file": test_file,
                 "proof_summary": proof.get("target_end_state", ""),
@@ -291,6 +340,7 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
             "affected_invariants": proof.get("affected_invariants", []),
             "reproduction_summary": f"Run {test_file} and confirm the recorded success assertions.",
             "progress": progress,
+            "execution_evidence": execution_evidence,
         }
     elif status in {"rejected", "unverified"}:
         recommended_refinement = suggested_refinement(failure_stage, failed_node, failed_step_index)
@@ -307,6 +357,7 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
             "recommended_refinement": recommended_refinement,
             "candidate_variant": proof.get("proof_plan_state", {}).get("variant", "primary"),
             "progress": progress,
+            "execution_evidence": execution_evidence,
         }
 
     return verified, rejected, submission
