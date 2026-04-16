@@ -23,35 +23,56 @@ PLACEHOLDER_MARKERS = (
 
 
 ACCOUNTING_OBSERVATION_RE = re.compile(r"ApexAccountingObservation\(([^)]*)\)")
+ORACLE_OBSERVATION_RE = re.compile(r"ApexOracleObservation\(([^)]*)\)")
 
 
 def parse_execution_evidence(notes: list[str]) -> dict:
     joined = " ".join(notes)
     match = ACCOUNTING_OBSERVATION_RE.search(joined)
+    if match:
+        try:
+            values = [int(part.strip()) for part in match.group(1).split(",")]
+        except ValueError:
+            values = []
+        if len(values) == 9:
+            evidence = {
+                "kind": "accounting-observation",
+                "assets_before": values[0],
+                "assets_after": values[1],
+                "supply_before": values[2],
+                "supply_after": values[3],
+                "attacker_before": values[4],
+                "attacker_after": values[5],
+                "action_attempted": bool(values[6]),
+                "action_succeeded": bool(values[7]),
+                "delta_observed": bool(values[8]),
+            }
+            evidence["observed_deltas"] = {
+                "total_assets": evidence["assets_after"] - evidence["assets_before"],
+                "total_supply": evidence["supply_after"] - evidence["supply_before"],
+                "attacker_balance": evidence["attacker_after"] - evidence["attacker_before"],
+            }
+            return evidence
+    match = ORACLE_OBSERVATION_RE.search(joined)
     if not match:
         return {}
     try:
         values = [int(part.strip()) for part in match.group(1).split(",")]
     except ValueError:
         return {}
-    if len(values) != 9:
+    if len(values) != 6:
         return {}
     evidence = {
-        "kind": "accounting-observation",
-        "assets_before": values[0],
-        "assets_after": values[1],
-        "supply_before": values[2],
-        "supply_after": values[3],
-        "attacker_before": values[4],
-        "attacker_after": values[5],
-        "action_attempted": bool(values[6]),
-        "action_succeeded": bool(values[7]),
-        "delta_observed": bool(values[8]),
+        "kind": "oracle-observation",
+        "price_before": values[0],
+        "price_after": values[1],
+        "read_succeeded": bool(values[2]),
+        "update_attempted": bool(values[3]),
+        "update_succeeded": bool(values[4]),
+        "delta_observed": bool(values[5]),
     }
     evidence["observed_deltas"] = {
-        "total_assets": evidence["assets_after"] - evidence["assets_before"],
-        "total_supply": evidence["supply_after"] - evidence["supply_before"],
-        "attacker_balance": evidence["attacker_after"] - evidence["attacker_before"],
+        "price": evidence["price_after"] - evidence["price_before"],
     }
     return evidence
 
@@ -118,6 +139,8 @@ def classify_result(entry: dict) -> tuple[str, list[str]]:
 def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> str:
     evidence = parse_execution_evidence(runtime.get("notes", []) or [])
     if evidence.get("kind") == "accounting-observation" and (evidence.get("delta_observed") or evidence.get("action_succeeded")):
+        return "economics"
+    if evidence.get("kind") == "oracle-observation" and (evidence.get("delta_observed") or evidence.get("update_succeeded")):
         return "economics"
     text = " ".join(
         [
@@ -217,6 +240,14 @@ def classify_failure_stage(proof: dict, runtime: dict, blockers: list[str]) -> t
         if evidence.get("action_succeeded"):
             return "transition", None, "accounting-state-transition"
         return "sequence", 1, "accounting-call-path"
+    if evidence.get("kind") == "oracle-observation":
+        if not evidence.get("read_succeeded"):
+            return "setup", None, "oracle-read-path"
+        if evidence.get("delta_observed"):
+            return "assertion", None, "observed-oracle-delta"
+        if evidence.get("update_succeeded"):
+            return "transition", None, "oracle-update-path"
+        return "sequence", 1, "oracle-call-path"
     joined = " ".join(notes + blockers).lower()
     sequence = sequence_nodes(proof)
     assertions = assertion_nodes(proof)

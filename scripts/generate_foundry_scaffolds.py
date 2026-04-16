@@ -532,7 +532,7 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
         ],
         "transaction_sequence": transaction_sequence,
         "proof_state": "contradiction-planned",
-        "real_execution_mode": "accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder",
+        "real_execution_mode": ("accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else ("oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "planned-placeholder")),
         "proof_plan_state": proof_plan_state(candidate, transaction_sequence, success_assertions),
         "project_files": {
             "test_file": str(test_file),
@@ -620,10 +620,32 @@ def is_accounting_candidate(manifest_entry: dict) -> bool:
             manifest_entry.get("attacker_objective", ""),
         ]
     ).lower()
+    if "oracle and pricing" in fronts and "accounting and solvency" not in fronts:
+        return False
     return (
         "accounting and solvency" in fronts
         or "inv-accounting" in invariants
         or any(term in text for term in ("accounting", "solvency", "share", "asset", "vault", "redeem", "withdraw"))
+    )
+
+
+def is_oracle_candidate(manifest_entry: dict) -> bool:
+    fronts = set(manifest_entry.get("fronts", []))
+    invariants = set(manifest_entry.get("affected_invariants", []))
+    text = " ".join(
+        manifest_entry.get("fronts", [])
+        + manifest_entry.get("affected_invariants", [])
+        + [
+            manifest_entry.get("target_end_state", ""),
+            manifest_entry.get("exploit_hypothesis", ""),
+            manifest_entry.get("attacker_objective", ""),
+            " ".join(manifest_entry.get("target_contracts", [])),
+        ]
+    ).lower()
+    return (
+        "oracle and pricing" in fronts
+        or ("inv-integrations" in invariants and "oracle" in text)
+        or any(term in text for term in ("oracle", "pricing", "price", "latestanswer", "twap", "chainlink"))
     )
 
 
@@ -709,13 +731,77 @@ struct AccountingSnapshot {
 '''
 
 
+def render_oracle_helpers(manifest_entry: dict) -> str:
+    if not is_oracle_candidate(manifest_entry):
+        return ""
+    return '''
+error ApexOracleObservation(
+    int256 priceBefore,
+    int256 priceAfter,
+    uint256 readSucceeded,
+    uint256 updateAttempted,
+    uint256 updateSucceeded,
+    uint256 deltaObserved
+);
+
+struct OracleSnapshot {
+    bool readSucceeded;
+    int256 price;
+}
+
+    function _snapshotOracle(address target) internal view returns (OracleSnapshot memory snapshot) {
+        (bool ok, bytes memory data) = target.staticcall(abi.encodeWithSignature("latestRoundData()"));
+        if (ok && data.length >= 160) {
+            (, int256 answer,,,) = abi.decode(data, (uint80, int256, uint256, uint256, uint80));
+            snapshot.readSucceeded = true;
+            snapshot.price = answer;
+            return snapshot;
+        }
+        (ok, data) = target.staticcall(abi.encodeWithSignature("latestAnswer()"));
+        if (ok && data.length >= 32) {
+            snapshot.readSucceeded = true;
+            snapshot.price = abi.decode(data, (int256));
+            return snapshot;
+        }
+        (ok, data) = target.staticcall(abi.encodeWithSignature("price()"));
+        if (ok && data.length >= 32) {
+            snapshot.readSucceeded = true;
+            snapshot.price = int256(abi.decode(data, (uint256)));
+            return snapshot;
+        }
+        (ok, data) = target.staticcall(abi.encodeWithSignature("getPrice()"));
+        if (ok && data.length >= 32) {
+            snapshot.readSucceeded = true;
+            snapshot.price = int256(abi.decode(data, (uint256)));
+            return snapshot;
+        }
+    }
+
+    function _exerciseOraclePath(address target, int256 beforePrice) internal returns (bool attempted, bool succeeded) {
+        attempted = true;
+        (bool ok,) = target.call(abi.encodeWithSignature("setPrice(int256)", beforePrice + 1));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("setPrice(uint256)", uint256(beforePrice >= 0 ? beforePrice + int256(1) : int256(1))));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("updateAnswer(int256)", beforePrice + 1));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("update(int256)", beforePrice + 1));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("poke()"));
+        if (ok) return (true, true);
+        return (true, false);
+    }
+'''
+
+
 def render_sequence_functions(manifest_entry: dict) -> str:
     steps = manifest_entry.get("transaction_sequence", [])
     functions = []
     accounting_candidate = is_accounting_candidate(manifest_entry)
+    oracle_candidate = is_oracle_candidate(manifest_entry)
     for index, step in enumerate(steps, start=1):
         fn_name = f"_step{index}"
-        if accounting_candidate and index == 1:
+        if (accounting_candidate or oracle_candidate) and index == 1:
             functions.append(
                 f'''    function {fn_name}() internal {{
         if (primaryTarget == address(0)) {{
@@ -725,7 +811,7 @@ def render_sequence_functions(manifest_entry: dict) -> str:
     }}'''
             )
             continue
-        if accounting_candidate:
+        if accounting_candidate or oracle_candidate:
             functions.append(
                 f'''    function {fn_name}() internal {{
         // {escape_solidity_string(step)}
@@ -768,6 +854,30 @@ def render_accounting_execution() -> str:
         );'''
 
 
+def render_oracle_execution() -> str:
+    return '''        if (primaryTarget == address(0)) {
+            revert AssertionFailed("oracle harness requires a bound primary target");
+        }
+
+        OracleSnapshot memory beforeState = _snapshotOracle(primaryTarget);
+        if (!beforeState.readSucceeded) {
+            revert AssertionFailed("oracle harness could not read a price-like value");
+        }
+
+        (bool updateAttempted, bool updateSucceeded) = _exerciseOraclePath(primaryTarget, beforeState.price);
+        OracleSnapshot memory afterState = _snapshotOracle(primaryTarget);
+        bool deltaObserved = afterState.readSucceeded && beforeState.price != afterState.price;
+
+        revert ApexOracleObservation(
+            beforeState.price,
+            afterState.price,
+            beforeState.readSucceeded ? 1 : 0,
+            updateAttempted ? 1 : 0,
+            updateSucceeded ? 1 : 0,
+            deltaObserved ? 1 : 0
+        );'''
+
+
 def render_test_contract(item: dict, manifest_entry: dict) -> str:
     candidate = item["candidate"]
     ranking = item["ranking"]
@@ -783,6 +893,7 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     imports = render_imports(manifest_entry.get("resolved_target_contracts", []))
     import_block = f"{imports}\n\n" if imports else ""
     accounting_candidate = is_accounting_candidate(manifest_entry)
+    oracle_candidate = is_oracle_candidate(manifest_entry)
     sequence_invocations = "\n".join(
         f"        _step{index}();" for index, _ in enumerate(manifest_entry.get("transaction_sequence", []), start=1)
     ) or "        revert AssertionFailed(\"sequence placeholder: no transaction sequence generated\");"
@@ -800,11 +911,14 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
         f"sibling count: {family_view.get('sibling_count', 0)}",
         *[f"sibling failed node: {node}" for node in family_view.get('sibling_failed_nodes', [])[:3]],
     ])
-    if accounting_candidate:
+    if oracle_candidate:
+        execution_block = render_oracle_execution()
+    elif accounting_candidate:
         execution_block = render_accounting_execution()
     else:
         execution_block = sequence_invocations + "\n\n        // Success assertions to replace placeholder logic:\n" + assertion_lines + "\n\n        // Falsification conditions to keep in mind while hardening:\n" + falsification_lines + "\n        revert AssertionFailed(\"assertion placeholder: implement protocol end-state checks\");"
     accounting_helpers = render_accounting_helpers(manifest_entry)
+    oracle_helpers = render_oracle_helpers(manifest_entry)
     return f'''// SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
@@ -814,7 +928,7 @@ contract {contract_name} {{
     string internal constant CANDIDATE_ID = "{candidate_id}";
     string internal constant TARGET_END_STATE = "{target_end_state}";
 
-{accounting_helpers}
+{accounting_helpers}{oracle_helpers}
 {render_declarations(manifest_entry.get("resolved_target_contracts", []))}
 
     function setUp() public {{

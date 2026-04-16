@@ -165,6 +165,16 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
             updated.setdefault("pressure_signals", []).append("observed-accounting-delta")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed call path into measurable accounting delta")
+    elif evidence.get("kind") == "oracle-observation":
+        updated.setdefault("observed_evidence", []).append(evidence)
+        if evidence.get("update_succeeded"):
+            updated.setdefault("state_transition_targets", []).append("observed-oracle-update-path")
+            updated.setdefault("pressure_signals", []).append("observed-oracle-update")
+        if evidence.get("delta_observed"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed oracle delta")
+            updated.setdefault("pressure_signals", []).append("observed-oracle-delta")
+        else:
+            updated.setdefault("setup_requirements", []).append("convert observed oracle path into measurable downstream impact")
 
     updated["setup_requirements"] = sorted(set(updated.get("setup_requirements", [])))
     updated["state_transition_targets"] = sorted(set(updated.get("state_transition_targets", [])))
