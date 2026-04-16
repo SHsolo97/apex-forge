@@ -116,6 +116,18 @@ def derive_subagent_profiles(strategic_state: dict) -> list[dict]:
     return profiles
 
 
+def proof_lane_map(proof_lanes: dict) -> dict[str, dict]:
+    return {item.get("front"): item for item in proof_lanes.get("lanes", []) if item.get("front")}
+
+
+def evidence_kind_map(evidence_summary: dict) -> dict[str, dict]:
+    return {item.get("kind"): item for item in evidence_summary.get("evidence", []) if item.get("kind")}
+
+
+def operator_bias_map(operator_bias: dict) -> dict[str, dict]:
+    return {item.get("front"): item for item in operator_bias.get("front_bias", []) if item.get("front")}
+
+
 def render_subagent_profiles_reference(profiles: list[dict]) -> str:
     return json.dumps({"subagents": profiles}, indent=2, sort_keys=True) + "\n"
 
@@ -142,10 +154,22 @@ def render_agents_yaml(summary: dict, profiles: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_subagent_prompt(profile: dict, strategic_state: dict) -> str:
+def render_subagent_prompt(profile: dict, strategic_state: dict, proof_lanes: dict, evidence_summary: dict, operator_bias: dict) -> str:
     dominant = ", ".join(front.get("name") for front in strategic_state.get("dominant_fronts", [])[:3]) or "none recorded"
     next_moves = "\n".join(
         f"- {item.get('candidate_id')}: {item.get('why_now')}" for item in strategic_state.get("next_moves", [])[:4]
+    ) or "- none recorded"
+    lane_lines = "\n".join(
+        f"- {lane.get('front')}: maturity {', '.join(lane.get('proof_maturity_levels', []) or ['none'])}; states {', '.join(lane.get('state_reached', []) or ['none'])}; evidence {', '.join(lane.get('evidence_kinds', []) or ['none'])}"
+        for lane in proof_lanes.get("lanes", [])[:4]
+    ) or "- none recorded"
+    evidence_lines = "\n".join(
+        f"- {item.get('kind')}: confidence {', '.join(item.get('confidence_levels', []) or ['none'])}; states {', '.join(item.get('states_reached', []) or ['none'])}"
+        for item in evidence_summary.get("evidence", [])[:4]
+    ) or "- none recorded"
+    bias_lines = "\n".join(
+        f"- {item.get('front')}: {item.get('posture')} because {', '.join(item.get('rationale', []) or ['no rationale'])}"
+        for item in operator_bias.get("front_bias", [])[:4]
     ) or "- none recorded"
     lines = [
         f'# {profile["role"]}',
@@ -162,6 +186,15 @@ def render_subagent_prompt(profile: dict, strategic_state: dict) -> str:
         "## Target Context",
         f'- dominant fronts: {dominant}',
         f'- stop reason: {strategic_state.get("stop_reason")}',
+        "",
+        "## Proof Lanes",
+        lane_lines,
+        "",
+        "## Evidence Summary",
+        evidence_lines,
+        "",
+        "## Operator Bias",
+        bias_lines,
         "",
         "## Current Next Moves",
         next_moves,
@@ -204,16 +237,26 @@ def designated_subagent(packet: dict, profiles: list[dict]) -> dict:
     failure_mode = packet.get("failure_mode")
     failure_stage = packet.get("failure_stage")
     fronts = set(packet.get("fronts", []))
+    lane_posture = packet.get("lane_posture")
+    lane_maturity = packet.get("lane_maturity_levels", []) or []
+    evidence_kind = packet.get("evidence_kind")
+    evidence_confidence = packet.get("evidence_confidence")
+    state_reached = packet.get("state_reached")
 
+    if lane_posture == "clear-blockers-first" and failure_mode in {"setup", "authority"}:
+        return profile_index.get("terrain-structural-explorer", profile_index.get("proof-repair-worker", next(iter(profile_index.values()))))
     if (
         any(front in {"oracle and pricing", "mev and ordering", "hostile token semantics", "cross-chain messaging"} for front in fronts)
+        and any(level in {"assertion-grounded", "verified", "exploit-signal-observed"} for level in lane_maturity)
         and "domain-specialist-worker" in available_ids
     ):
         return profile_index["domain-specialist-worker"]
-    if failure_mode in {"economics"} or any(front in {"oracle and pricing", "mev and ordering"} for front in fronts):
-        return profile_index.get("economic-feasibility-scanner", profile_index["proof-repair-worker"])
+    if evidence_kind in {"oracle-observation", "mev-observation"} or failure_mode in {"economics"}:
+        return profile_index.get("economic-feasibility-scanner", profile_index.get("proof-repair-worker", next(iter(profile_index.values()))))
+    if evidence_confidence == "high" and state_reached and state_reached.endswith("observed"):
+        return profile_index.get("proof-repair-worker", next(iter(profile_index.values())))
     if failure_stage in {"setup", "environment"} or failure_mode in {"setup", "authority"}:
-        return profile_index.get("terrain-structural-explorer", profile_index["proof-repair-worker"])
+        return profile_index.get("terrain-structural-explorer", profile_index.get("proof-repair-worker", next(iter(profile_index.values()))))
     if packet.get("progress_classification") in {"lateral", "regressed"} or failure_stage in {"trigger", "transition", "assertion"}:
         return profile_index.get("proof-repair-worker", next(iter(profile_index.values())))
     return profile_index.get("contradiction-pressure-hunter", next(iter(profile_index.values())))
@@ -267,6 +310,9 @@ def bounded_task_prompt(packet: dict, designated: dict) -> str:
     blockers = "\n".join(f"- {gap}" for gap in packet.get("blocking_gaps", [])) or "- none recorded"
     fronts = ", ".join(packet.get("fronts", [])) or "none recorded"
     contradictions = ", ".join(packet.get("supporting_contradictions", [])) or "none recorded"
+    lane_maturity = ", ".join(packet.get("lane_maturity_levels", []) or ["none recorded"])
+    lane_states = ", ".join(packet.get("lane_states_reached", []) or ["none recorded"])
+    lane_evidence = ", ".join(packet.get("lane_evidence_kinds", []) or ["none recorded"])
     return "\n".join(
         [
             f"You are the `{designated['id']}` subagent.",
@@ -276,6 +322,12 @@ def bounded_task_prompt(packet: dict, designated: dict) -> str:
             f"Failure stage: {packet.get('failure_stage', 'unknown')}.",
             f"Failed node: {packet.get('failed_node', 'unknown')}.",
             f"Branch family posture: {packet.get('branch_family_posture', 'unknown')}.",
+            f"Lane posture: {packet.get('lane_posture', 'unknown')}.",
+            f"Lane maturity: {lane_maturity}.",
+            f"Lane reached states: {lane_states}.",
+            f"Lane evidence kinds: {lane_evidence}.",
+            f"Current evidence confidence: {packet.get('evidence_confidence', 'unknown')}.",
+            f"Current reached state: {packet.get('state_reached', 'unknown')}.",
             "Read these files first:",
             files,
             "You may edit only these files unless a directly adjacent fix is required:",
@@ -288,7 +340,7 @@ def bounded_task_prompt(packet: dict, designated: dict) -> str:
     )
 
 
-def derive_proof_escalation(summary: dict, strategic_state: dict, profiles: list[dict]) -> dict:
+def derive_proof_escalation(summary: dict, strategic_state: dict, profiles: list[dict], proof_lanes: dict, evidence_summary: dict, operator_bias: dict) -> dict:
     artifacts = summary.get("artifacts", {})
     board = load_json(Path(artifacts["board"])) if artifacts.get("board") else {}
     rankings = load_json(Path(artifacts["rankings"])) if artifacts.get("rankings") else {}
@@ -298,6 +350,9 @@ def derive_proof_escalation(summary: dict, strategic_state: dict, profiles: list
     candidates = candidate_map(board)
     manifests = proof_manifest_candidate_map(proof_manifest)
     family_map = family_posture_map(strategic_state)
+    lane_map = proof_lane_map(proof_lanes)
+    evidence_map = evidence_kind_map(evidence_summary)
+    bias_map = operator_bias_map(operator_bias)
     ranked_by_id = {item.get("candidate_id"): item for item in rankings.get("ranked_candidates", [])}
     rejected_by_id = {item.get("candidate_id"): item for item in verification.get("rejected_proofs", [])}
 
@@ -312,6 +367,11 @@ def derive_proof_escalation(summary: dict, strategic_state: dict, profiles: list
         root_candidate = lineage.get("root_candidate", candidate_id)
         family = family_map.get(root_candidate, {})
         ranked = ranked_by_id.get(candidate_id, {})
+        lane_front = next((front for front in candidate.get("fronts", []) if front in lane_map), candidate.get("fronts", [None])[0])
+        lane = lane_map.get(lane_front, {}) if lane_front else {}
+        lane_bias = bias_map.get(lane_front, {}) if lane_front else {}
+        evidence = (verification_item or {}).get("execution_evidence", {}) or {}
+        evidence_kind = evidence.get("kind")
         packet = {
             "candidate_id": candidate_id,
             "candidate_variant": lineage.get("variant", candidate.get("proof_plan_state", {}).get("current_variant", "primary")),
@@ -323,10 +383,23 @@ def derive_proof_escalation(summary: dict, strategic_state: dict, profiles: list
             "failure_stage": (verification_item or {}).get("failure_stage"),
             "failure_mode": (verification_item or {}).get("failure_mode"),
             "status": (verification_item or {}).get("status", "pending"),
-            "progress_classification": (verification_item or {}).get("progress") or lineage.get("progress_assessment"),
+            "progress_classification": ((verification_item or {}).get("progress") or {}).get("classification") or (lineage.get("progress_assessment") or {}).get("classification"),
             "branch_family_posture": family.get("progress_posture"),
             "blocking_gaps": (verification_item or {}).get("blocking_gaps", []),
             "why_now": ranked.get("why_now"),
+            "proof_maturity": (verification_item or {}).get("proof_maturity") or (candidate.get("proof_plan_state") or {}).get("proof_maturity"),
+            "evidence_confidence": (verification_item or {}).get("evidence_confidence") or (candidate.get("proof_plan_state") or {}).get("evidence_confidence"),
+            "state_reached": evidence.get("state_reached") or ((verification_item or {}).get("trace_summary") or {}).get("state_reached"),
+            "evidence_kind": evidence_kind,
+            "lane_front": lane_front,
+            "lane_posture": lane_bias.get("posture"),
+            "lane_rationale": lane_bias.get("rationale", []),
+            "lane_maturity_levels": lane.get("proof_maturity_levels", []),
+            "lane_states_reached": lane.get("state_reached", []),
+            "lane_evidence_kinds": lane.get("evidence_kinds", []),
+            "lane_verified_candidates": lane.get("verified_candidates", []),
+            "lane_blocked_candidates": lane.get("blocked_candidates", []),
+            "evidence_summary": evidence_map.get(evidence_kind, {}) if evidence_kind else {},
         }
         packet.update(candidate_file_refs(summary, manifest_entry, verification_item))
         packet["expected_finish_line"] = finish_line(packet)
@@ -749,7 +822,7 @@ def main() -> None:
     evidence_summary = derive_evidence_summary(summary, strategic_state)
     operator_bias = derive_operator_bias(summary, strategic_state, proof_lanes, evidence_summary)
     subagent_profiles = derive_subagent_profiles(strategic_state)
-    escalation = derive_proof_escalation(summary, strategic_state, subagent_profiles)
+    escalation = derive_proof_escalation(summary, strategic_state, subagent_profiles, proof_lanes, evidence_summary, operator_bias)
     skill_path = Path(args.skill_path).resolve() if args.skill_path else default_skill_path()
     skill_dir = skill_path / args.skill_name
 
@@ -770,7 +843,7 @@ def main() -> None:
     agents_dir.mkdir(parents=True, exist_ok=True)
     (agents_dir / 'openai.yaml').write_text(render_agents_yaml(summary, subagent_profiles))
     for profile in subagent_profiles:
-        (agents_dir / f"{profile['id']}.md").write_text(render_subagent_prompt(profile, strategic_state))
+        (agents_dir / f"{profile['id']}.md").write_text(render_subagent_prompt(profile, strategic_state, proof_lanes, evidence_summary, operator_bias))
     helper = rendered_skill_dir / 'scripts' / 'show_bound_runtime.py'
     helper.write_text(render_helper_script())
     helper.chmod(0o755)
