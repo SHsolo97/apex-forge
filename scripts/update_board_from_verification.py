@@ -188,6 +188,19 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
             updated.setdefault("pressure_signals", []).append("observed-token-delta")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed token path into measurable accounting or control impact")
+    elif evidence.get("kind") == "liveness-observation":
+        updated.setdefault("observed_evidence", []).append(evidence)
+        if evidence.get("action_succeeded"):
+            updated.setdefault("state_transition_targets", []).append("observed-liveness-action-path")
+            updated.setdefault("pressure_signals", []).append("observed-liveness-action")
+        if evidence.get("stuck_observed"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed stuck-state")
+            updated.setdefault("pressure_signals", []).append("observed-stuck-state")
+        elif evidence.get("progress_observed"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed liveness progress delta")
+            updated.setdefault("pressure_signals", []).append("observed-progress-state")
+        else:
+            updated.setdefault("setup_requirements", []).append("convert observed liveness path into measurable stuck-state impact")
 
     updated["setup_requirements"] = sorted(set(updated.get("setup_requirements", [])))
     updated["state_transition_targets"] = sorted(set(updated.get("state_transition_targets", [])))

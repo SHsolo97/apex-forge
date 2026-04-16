@@ -25,6 +25,7 @@ PLACEHOLDER_MARKERS = (
 ACCOUNTING_OBSERVATION_RE = re.compile(r"ApexAccountingObservation\(([^)]*)\)")
 ORACLE_OBSERVATION_RE = re.compile(r"ApexOracleObservation\(([^)]*)\)")
 TOKEN_OBSERVATION_RE = re.compile(r"ApexTokenObservation\(([^)]*)\)")
+LIVENESS_OBSERVATION_RE = re.compile(r"ApexLivenessObservation\(([^)]*)\)")
 
 
 def parse_execution_evidence(notes: list[str]) -> dict:
@@ -75,28 +76,48 @@ def parse_execution_evidence(notes: list[str]) -> dict:
             }
             return evidence
     match = TOKEN_OBSERVATION_RE.search(joined)
+    if match:
+        try:
+            values = [int(part.strip()) for part in match.group(1).split(",")]
+        except ValueError:
+            values = []
+        if len(values) == 8:
+            evidence = {
+                "kind": "token-observation",
+                "sender_before": values[0],
+                "sender_after": values[1],
+                "receiver_before": values[2],
+                "receiver_after": values[3],
+                "transfer_attempted": bool(values[4]),
+                "transfer_succeeded": bool(values[5]),
+                "delta_observed": bool(values[6]),
+                "mismatch_observed": bool(values[7]),
+            }
+            evidence["observed_deltas"] = {
+                "sender": evidence["sender_after"] - evidence["sender_before"],
+                "receiver": evidence["receiver_after"] - evidence["receiver_before"],
+            }
+            return evidence
+    match = LIVENESS_OBSERVATION_RE.search(joined)
     if not match:
         return {}
     try:
         values = [int(part.strip()) for part in match.group(1).split(",")]
     except ValueError:
         return {}
-    if len(values) != 8:
+    if len(values) != 6:
         return {}
     evidence = {
-        "kind": "token-observation",
-        "sender_before": values[0],
-        "sender_after": values[1],
-        "receiver_before": values[2],
-        "receiver_after": values[3],
-        "transfer_attempted": bool(values[4]),
-        "transfer_succeeded": bool(values[5]),
-        "delta_observed": bool(values[6]),
-        "mismatch_observed": bool(values[7]),
+        "kind": "liveness-observation",
+        "progress_before": values[0],
+        "progress_after": values[1],
+        "action_attempted": bool(values[2]),
+        "action_succeeded": bool(values[3]),
+        "progress_observed": bool(values[4]),
+        "stuck_observed": bool(values[5]),
     }
     evidence["observed_deltas"] = {
-        "sender": evidence["sender_after"] - evidence["sender_before"],
-        "receiver": evidence["receiver_after"] - evidence["receiver_before"],
+        "progress": evidence["progress_after"] - evidence["progress_before"],
     }
     return evidence
 
@@ -167,6 +188,8 @@ def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> st
     if evidence.get("kind") == "oracle-observation" and (evidence.get("delta_observed") or evidence.get("update_succeeded")):
         return "economics"
     if evidence.get("kind") == "token-observation" and (evidence.get("delta_observed") or evidence.get("transfer_succeeded")):
+        return "execution"
+    if evidence.get("kind") == "liveness-observation" and (evidence.get("stuck_observed") or evidence.get("progress_observed") or evidence.get("action_succeeded")):
         return "execution"
     text = " ".join(
         [
@@ -284,6 +307,16 @@ def classify_failure_stage(proof: dict, runtime: dict, blockers: list[str]) -> t
         if evidence.get("transfer_succeeded"):
             return "transition", None, "token-transfer-path"
         return "sequence", 1, "token-call-path"
+    if evidence.get("kind") == "liveness-observation":
+        if not evidence.get("action_attempted"):
+            return "setup", None, "liveness-read-path"
+        if evidence.get("stuck_observed"):
+            return "assertion", None, "observed-stuck-state"
+        if evidence.get("progress_observed"):
+            return "transition", None, "observed-progress-state"
+        if evidence.get("action_succeeded"):
+            return "transition", None, "liveness-action-path"
+        return "sequence", 1, "liveness-call-path"
     joined = " ".join(notes + blockers).lower()
     sequence = sequence_nodes(proof)
     assertions = assertion_nodes(proof)

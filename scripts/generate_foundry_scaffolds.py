@@ -532,7 +532,7 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
         ],
         "transaction_sequence": transaction_sequence,
         "proof_state": "contradiction-planned",
-        "real_execution_mode": ("oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else ("token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else ("accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder"))),
+        "real_execution_mode": ("oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else ("token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else ("liveness-observation" if is_liveness_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else ("accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder")))),
         "proof_plan_state": proof_plan_state(candidate, transaction_sequence, success_assertions),
         "project_files": {
             "test_file": str(test_file),
@@ -624,6 +624,8 @@ def is_accounting_candidate(manifest_entry: dict) -> bool:
         return False
     if "hostile token semantics" in fronts and "accounting and solvency" not in fronts:
         return False
+    if ("griefing and liveness" in fronts or "lifecycle and settlement timing" in fronts) and "accounting and solvency" not in fronts:
+        return False
     return (
         "accounting and solvency" in fronts
         or "inv-accounting" in invariants
@@ -668,6 +670,27 @@ def is_token_candidate(manifest_entry: dict) -> bool:
         "hostile token semantics" in fronts
         or ("inv-integrations" in invariants and "token" in text)
         or any(term in text for term in ("token", "erc20", "fee-on-transfer", "callback", "transferfrom", "approve"))
+    )
+
+
+def is_liveness_candidate(manifest_entry: dict) -> bool:
+    fronts = set(manifest_entry.get("fronts", []))
+    invariants = set(manifest_entry.get("affected_invariants", []))
+    text = " ".join(
+        manifest_entry.get("fronts", [])
+        + manifest_entry.get("affected_invariants", [])
+        + [
+            manifest_entry.get("target_end_state", ""),
+            manifest_entry.get("exploit_hypothesis", ""),
+            manifest_entry.get("attacker_objective", ""),
+            " ".join(manifest_entry.get("target_contracts", [])),
+        ]
+    ).lower()
+    return (
+        "griefing and liveness" in fronts
+        or "lifecycle and settlement timing" in fronts
+        or ("inv-lifecycle" in invariants and any(term in text for term in ("queue", "claim", "settle", "finalize", "unlock", "liveness", "grief")))
+        or any(term in text for term in ("queue", "claim", "settle", "finalize", "unlock", "pending", "stuck", "liveness", "grief"))
     )
 
 
@@ -872,15 +895,82 @@ struct TokenSnapshot {
 '''
 
 
+def render_liveness_helpers(manifest_entry: dict) -> str:
+    if not is_liveness_candidate(manifest_entry):
+        return ""
+    return '''
+error ApexLivenessObservation(
+    uint256 progressBefore,
+    uint256 progressAfter,
+    uint256 actionAttempted,
+    uint256 actionSucceeded,
+    uint256 progressObserved,
+    uint256 stuckObserved
+);
+
+struct LivenessSnapshot {
+    bool readSucceeded;
+    uint256 progress;
+}
+
+    function _snapshotLiveness(address target) internal view returns (LivenessSnapshot memory snapshot) {
+        (bool ok, bytes memory data) = target.staticcall(abi.encodeWithSignature("pending()"));
+        if (ok && data.length >= 32) {
+            snapshot.readSucceeded = true;
+            snapshot.progress = abi.decode(data, (uint256));
+            return snapshot;
+        }
+        (ok, data) = target.staticcall(abi.encodeWithSignature("queueLength()"));
+        if (ok && data.length >= 32) {
+            snapshot.readSucceeded = true;
+            snapshot.progress = abi.decode(data, (uint256));
+            return snapshot;
+        }
+        (ok, data) = target.staticcall(abi.encodeWithSignature("totalPending()"));
+        if (ok && data.length >= 32) {
+            snapshot.readSucceeded = true;
+            snapshot.progress = abi.decode(data, (uint256));
+            return snapshot;
+        }
+        (ok, data) = target.staticcall(abi.encodeWithSignature("claimable(address)", address(this)));
+        if (ok && data.length >= 32) {
+            snapshot.readSucceeded = true;
+            snapshot.progress = abi.decode(data, (uint256));
+            return snapshot;
+        }
+    }
+
+    function _exerciseLivenessPath(address target) internal returns (bool attempted, bool succeeded) {
+        attempted = true;
+        (bool ok,) = target.call(abi.encodeWithSignature("queue(uint256)", 1));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("request(uint256)", 1));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("process()"));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("claim()"));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("settle()"));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("finalize()"));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("unlock()"));
+        if (ok) return (true, true);
+        return (true, false);
+    }
+'''
+
+
 def render_sequence_functions(manifest_entry: dict) -> str:
     steps = manifest_entry.get("transaction_sequence", [])
     functions = []
     accounting_candidate = is_accounting_candidate(manifest_entry)
     oracle_candidate = is_oracle_candidate(manifest_entry)
     token_candidate = is_token_candidate(manifest_entry)
+    liveness_candidate = is_liveness_candidate(manifest_entry)
     for index, step in enumerate(steps, start=1):
         fn_name = f"_step{index}"
-        if (accounting_candidate or oracle_candidate or token_candidate) and index == 1:
+        if (accounting_candidate or oracle_candidate or token_candidate or liveness_candidate) and index == 1:
             functions.append(
                 f'''    function {fn_name}() internal {{
         if (primaryTarget == address(0)) {{
@@ -890,7 +980,7 @@ def render_sequence_functions(manifest_entry: dict) -> str:
     }}'''
             )
             continue
-        if accounting_candidate or oracle_candidate or token_candidate:
+        if accounting_candidate or oracle_candidate or token_candidate or liveness_candidate:
             functions.append(
                 f'''    function {fn_name}() internal {{
         // {escape_solidity_string(step)}
@@ -986,6 +1076,31 @@ def render_token_execution() -> str:
         );'''
 
 
+def render_liveness_execution() -> str:
+    return '''        if (primaryTarget == address(0)) {
+            revert AssertionFailed("liveness harness requires a bound primary target");
+        }
+
+        LivenessSnapshot memory beforeState = _snapshotLiveness(primaryTarget);
+        if (!beforeState.readSucceeded) {
+            revert AssertionFailed("liveness harness could not read a progress-like value");
+        }
+
+        (bool actionAttempted, bool actionSucceeded) = _exerciseLivenessPath(primaryTarget);
+        LivenessSnapshot memory afterState = _snapshotLiveness(primaryTarget);
+        bool progressObserved = afterState.readSucceeded && beforeState.progress != afterState.progress;
+        bool stuckObserved = actionAttempted && !progressObserved;
+
+        revert ApexLivenessObservation(
+            beforeState.progress,
+            afterState.progress,
+            actionAttempted ? 1 : 0,
+            actionSucceeded ? 1 : 0,
+            progressObserved ? 1 : 0,
+            stuckObserved ? 1 : 0
+        );'''
+
+
 def render_test_contract(item: dict, manifest_entry: dict) -> str:
     candidate = item["candidate"]
     ranking = item["ranking"]
@@ -1003,6 +1118,7 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     accounting_candidate = is_accounting_candidate(manifest_entry)
     oracle_candidate = is_oracle_candidate(manifest_entry)
     token_candidate = is_token_candidate(manifest_entry)
+    liveness_candidate = is_liveness_candidate(manifest_entry)
     sequence_invocations = "\n".join(
         f"        _step{index}();" for index, _ in enumerate(manifest_entry.get("transaction_sequence", []), start=1)
     ) or "        revert AssertionFailed(\"sequence placeholder: no transaction sequence generated\");"
@@ -1024,6 +1140,8 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
         execution_block = render_oracle_execution()
     elif token_candidate:
         execution_block = render_token_execution()
+    elif liveness_candidate:
+        execution_block = render_liveness_execution()
     elif accounting_candidate:
         execution_block = render_accounting_execution()
     else:
@@ -1031,6 +1149,7 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     accounting_helpers = render_accounting_helpers(manifest_entry)
     oracle_helpers = render_oracle_helpers(manifest_entry)
     token_helpers = render_token_helpers(manifest_entry)
+    liveness_helpers = render_liveness_helpers(manifest_entry)
     return f'''// SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
@@ -1040,7 +1159,7 @@ contract {contract_name} {{
     string internal constant CANDIDATE_ID = "{candidate_id}";
     string internal constant TARGET_END_STATE = "{target_end_state}";
 
-{accounting_helpers}{oracle_helpers}{token_helpers}
+{accounting_helpers}{oracle_helpers}{token_helpers}{liveness_helpers}
 {render_declarations(manifest_entry.get("resolved_target_contracts", []))}
 
     function setUp() public {{
