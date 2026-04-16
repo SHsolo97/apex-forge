@@ -109,6 +109,10 @@ def sibling_variant_specs(rejection: dict) -> list[dict]:
     if state_reached == "ordering-delta-observed" or failed_node == "observed-ordering-delta":
         return [{
             "variant": "ordering-extraction-deepening",
+            "title_suffix": "Ordering Extraction Focus",
+            "exploit_hypothesis": "The observed ordering-sensitive delta can likely be converted into a concrete extraction or user-loss branch by replaying the stronger order under extraction conditions.",
+            "attacker_objective": "Convert the observed ordering delta into a concrete extraction or user-loss outcome.",
+            "target_end_state": "A reordered execution path yields a concrete extraction or user-loss end-state, not merely a shifted intermediate quote.",
             "setup_requirement": "Convert the observed ordering delta into a concrete extraction or user-loss path.",
             "assertion_target": "Prove a concrete extraction or user-loss end-state from the observed ordering delta.",
             "pressure_signal": "sibling-ordering-extraction",
@@ -116,6 +120,10 @@ def sibling_variant_specs(rejection: dict) -> list[dict]:
     if state_reached == "cross-chain-acceptance-observed" or failed_node == "observed-cross-chain-message-acceptance":
         return [{
             "variant": "cross-chain-impact-deepening",
+            "title_suffix": "Cross-Chain Impact Focus",
+            "exploit_hypothesis": "The observed cross-chain message acceptance can likely be converted into downstream asset movement, accounting distortion, or control impact.",
+            "attacker_objective": "Turn the observed cross-chain acceptance into concrete downstream impact.",
+            "target_end_state": "A forged or replay-like cross-chain message causes measurable downstream asset, accounting, or control impact.",
             "setup_requirement": "Convert the observed cross-chain acceptance into measurable downstream asset or control impact.",
             "assertion_target": "Prove downstream asset, accounting, or control impact from the observed cross-chain acceptance.",
             "pressure_signal": "sibling-cross-chain-impact",
@@ -123,6 +131,10 @@ def sibling_variant_specs(rejection: dict) -> list[dict]:
     if state_reached == "token-mismatch-observed" or failed_node == "observed-token-mismatch":
         return [{
             "variant": "token-accounting-impact-deepening",
+            "title_suffix": "Token Impact Focus",
+            "exploit_hypothesis": "The observed hostile-token mismatch can likely be converted into an accounting, share-price, or solvency failure under the right integration path.",
+            "attacker_objective": "Turn the observed hostile-token mismatch into concrete accounting or solvency impact.",
+            "target_end_state": "A hostile-token semantic mismatch produces measurable accounting or solvency impact, not just an intermediate balance mismatch.",
             "setup_requirement": "Convert the observed hostile-token mismatch into measurable accounting or solvency impact.",
             "assertion_target": "Prove accounting or solvency impact from the observed hostile-token mismatch.",
             "pressure_signal": "sibling-token-impact",
@@ -130,6 +142,10 @@ def sibling_variant_specs(rejection: dict) -> list[dict]:
     if state_reached == "oracle-delta-observed" or failed_node == "observed-oracle-delta":
         return [{
             "variant": "oracle-impact-deepening",
+            "title_suffix": "Oracle Impact Focus",
+            "exploit_hypothesis": "The observed oracle delta can likely be converted into liquidation, pricing, or accounting impact by driving the dependent protocol path to its end-state.",
+            "attacker_objective": "Turn the observed oracle delta into liquidation, pricing, or accounting impact.",
+            "target_end_state": "An observed oracle shift produces measurable liquidation, pricing, or accounting impact in the dependent path.",
             "setup_requirement": "Convert the observed oracle delta into liquidation, pricing, or accounting impact.",
             "assertion_target": "Prove liquidation, pricing, or accounting impact from the observed oracle delta.",
             "pressure_signal": "sibling-oracle-impact",
@@ -137,6 +153,10 @@ def sibling_variant_specs(rejection: dict) -> list[dict]:
     if state_reached == "accounting-delta-observed" or failed_node == "observed-accounting-delta":
         return [{
             "variant": "accounting-impact-deepening",
+            "title_suffix": "Accounting Impact Focus",
+            "exploit_hypothesis": "The observed accounting delta can likely be hardened into a durable invariant break or extraction path by pressing the value-conversion end-state.",
+            "attacker_objective": "Convert the observed accounting delta into a durable invariant break or extraction path.",
+            "target_end_state": "An observed accounting delta becomes a durable invariant break or concrete extraction path.",
             "setup_requirement": "Convert the observed accounting delta into a durable invariant break or extraction path.",
             "assertion_target": "Prove invariant break or extraction impact from the observed accounting delta.",
             "pressure_signal": "sibling-accounting-impact",
@@ -144,6 +164,10 @@ def sibling_variant_specs(rejection: dict) -> list[dict]:
     if state_reached == "stuck-state-observed" or failed_node == "observed-stuck-state":
         return [{
             "variant": "liveness-impact-deepening",
+            "title_suffix": "Liveness Impact Focus",
+            "exploit_hypothesis": "The observed stuck-state can likely be converted into durable denial, griefing, or user-loss impact by pressing the stalled lifecycle branch to its final effect.",
+            "attacker_objective": "Convert the observed stuck-state into durable denial, griefing, or user-loss impact.",
+            "target_end_state": "An observed stuck-state produces durable denial, griefing, or user-loss impact rather than only a transient stall.",
             "setup_requirement": "Convert the observed stuck-state into durable user-loss, denial, or griefing impact.",
             "assertion_target": "Prove durable user-loss or griefing impact from the observed stuck-state.",
             "pressure_signal": "sibling-liveness-impact",
@@ -435,10 +459,17 @@ def sibling_candidate(candidate: dict, rejection: dict, existing_ids: set[str], 
     child = apply_refinement(candidate, rejection, variant=variant, branch_mode=True)
     child_id = next_branch_id(candidate, variant, existing_ids)
     child["id"] = child_id
-    child["title"] = f"{candidate.get('title', child_id)} [{variant}]"
+    title_suffix = spec.get("title_suffix") or variant
+    child["title"] = f"{candidate.get('title', child_id)} [{title_suffix}]"
     child.setdefault("candidate_lineage", {})["branch_parent"] = candidate.get("id")
     child["candidate_lineage"]["branch_variant"] = variant
     child["candidate_lineage"]["sibling_focus"] = spec.get("pressure_signal")
+    if spec.get("exploit_hypothesis"):
+        child["exploit_hypothesis"] = spec["exploit_hypothesis"]
+    if spec.get("attacker_objective"):
+        child["attacker_objective"] = spec["attacker_objective"]
+    if spec.get("target_end_state"):
+        child["target_end_state"] = spec["target_end_state"]
     if spec.get("setup_requirement"):
         child.setdefault("setup_requirements", []).append(spec["setup_requirement"])
     if spec.get("assertion_target"):
