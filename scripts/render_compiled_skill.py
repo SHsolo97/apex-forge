@@ -128,6 +128,34 @@ def operator_bias_map(operator_bias: dict) -> dict[str, dict]:
     return {item.get("front"): item for item in operator_bias.get("front_bias", []) if item.get("front")}
 
 
+def proof_contradiction_class(contradiction_id: str) -> str | None:
+    if not contradiction_id.startswith("contr-proof-"):
+        return None
+    for marker, label in (
+        ("ordering-delta", "ordering-delta"),
+        ("cross-chain-acceptance", "cross-chain-acceptance"),
+        ("token-mismatch", "token-mismatch"),
+        ("token-delta", "token-delta"),
+        ("oracle-delta", "oracle-delta"),
+        ("accounting-delta", "accounting-delta"),
+        ("liveness-stuck", "liveness-stuck"),
+        ("liveness-progress", "liveness-progress"),
+        ("authority", "authority-boundary"),
+        ("setup", "setup-gap"),
+        ("sequencing", "sequencing-gap"),
+        ("economics", "economic-gap"),
+        ("execution", "execution-gap"),
+        ("general", "general-proof-gap"),
+    ):
+        if marker in contradiction_id:
+            return label
+    return contradiction_id.removeprefix("contr-proof-")
+
+
+def compact_values(values: list[str], *, limit: int = 4) -> list[str]:
+    return sorted(set(item for item in values if item))[:limit]
+
+
 def render_subagent_profiles_reference(profiles: list[dict]) -> str:
     return json.dumps({"subagents": profiles}, indent=2, sort_keys=True) + "\n"
 
@@ -160,11 +188,11 @@ def render_subagent_prompt(profile: dict, strategic_state: dict, proof_lanes: di
         f"- {item.get('candidate_id')}: {item.get('why_now')}" for item in strategic_state.get("next_moves", [])[:4]
     ) or "- none recorded"
     lane_lines = "\n".join(
-        f"- {lane.get('front')}: maturity {', '.join(lane.get('proof_maturity_levels', []) or ['none'])}; states {', '.join(lane.get('state_reached', []) or ['none'])}; evidence {', '.join(lane.get('evidence_kinds', []) or ['none'])}"
+        f"- {lane.get('front')}: maturity {', '.join(lane.get('proof_maturity_levels', []) or ['none'])}; states {', '.join(lane.get('state_reached', []) or ['none'])}; evidence {', '.join(lane.get('evidence_kinds', []) or ['none'])}; contradiction classes {', '.join(lane.get('contradiction_classes', []) or ['none'])}; sibling focuses {', '.join(lane.get('sibling_focuses', []) or ['none'])}; goal end-states {', '.join(lane.get('goal_end_states', []) or ['none'])}"
         for lane in proof_lanes.get("lanes", [])[:4]
     ) or "- none recorded"
     evidence_lines = "\n".join(
-        f"- {item.get('kind')}: confidence {', '.join(item.get('confidence_levels', []) or ['none'])}; states {', '.join(item.get('states_reached', []) or ['none'])}"
+        f"- {item.get('kind')}: confidence {', '.join(item.get('confidence_levels', []) or ['none'])}; states {', '.join(item.get('states_reached', []) or ['none'])}; sibling focuses {', '.join(item.get('sibling_focuses', []) or ['none'])}; goal end-states {', '.join(item.get('goal_end_states', []) or ['none'])}"
         for item in evidence_summary.get("evidence", [])[:4]
     ) or "- none recorded"
     bias_lines = "\n".join(
@@ -310,15 +338,21 @@ def bounded_task_prompt(packet: dict, designated: dict) -> str:
     blockers = "\n".join(f"- {gap}" for gap in packet.get("blocking_gaps", [])) or "- none recorded"
     fronts = ", ".join(packet.get("fronts", [])) or "none recorded"
     contradictions = ", ".join(packet.get("supporting_contradictions", [])) or "none recorded"
+    contradiction_classes = ", ".join(packet.get("contradiction_classes", []) or ["none recorded"])
     lane_maturity = ", ".join(packet.get("lane_maturity_levels", []) or ["none recorded"])
     lane_states = ", ".join(packet.get("lane_states_reached", []) or ["none recorded"])
     lane_evidence = ", ".join(packet.get("lane_evidence_kinds", []) or ["none recorded"])
+    sibling_focus = packet.get("sibling_focus") or "none recorded"
+    sibling_goal = packet.get("sibling_goal") or "none recorded"
+    sibling_objective = packet.get("sibling_objective") or "none recorded"
+    sibling_hypothesis = packet.get("sibling_hypothesis") or "none recorded"
     return "\n".join(
         [
             f"You are the `{designated['id']}` subagent.",
             f"Work only on branch `{packet['candidate_id']}` variant `{packet.get('candidate_variant', 'primary')}`.",
             f"Current fronts: {fronts}.",
             f"Supporting contradictions: {contradictions}.",
+            f"Contradiction classes: {contradiction_classes}.",
             f"Failure stage: {packet.get('failure_stage', 'unknown')}.",
             f"Failed node: {packet.get('failed_node', 'unknown')}.",
             f"Branch family posture: {packet.get('branch_family_posture', 'unknown')}.",
@@ -328,6 +362,10 @@ def bounded_task_prompt(packet: dict, designated: dict) -> str:
             f"Lane evidence kinds: {lane_evidence}.",
             f"Current evidence confidence: {packet.get('evidence_confidence', 'unknown')}.",
             f"Current reached state: {packet.get('state_reached', 'unknown')}.",
+            f"Sibling focus: {sibling_focus}.",
+            f"Sibling goal: {sibling_goal}.",
+            f"Sibling objective: {sibling_objective}.",
+            f"Sibling hypothesis: {sibling_hypothesis}.",
             "Read these files first:",
             files,
             "You may edit only these files unless a directly adjacent fix is required:",
@@ -372,6 +410,10 @@ def derive_proof_escalation(summary: dict, strategic_state: dict, profiles: list
         lane_bias = bias_map.get(lane_front, {}) if lane_front else {}
         evidence = (verification_item or {}).get("execution_evidence", {}) or {}
         evidence_kind = evidence.get("kind")
+        contradiction_classes = compact_values([
+            proof_contradiction_class(item) or ""
+            for item in candidate.get("supporting_contradictions", [])
+        ])
         packet = {
             "candidate_id": candidate_id,
             "candidate_variant": lineage.get("variant", candidate.get("proof_plan_state", {}).get("current_variant", "primary")),
@@ -391,12 +433,20 @@ def derive_proof_escalation(summary: dict, strategic_state: dict, profiles: list
             "evidence_confidence": (verification_item or {}).get("evidence_confidence") or (candidate.get("proof_plan_state") or {}).get("evidence_confidence"),
             "state_reached": evidence.get("state_reached") or ((verification_item or {}).get("trace_summary") or {}).get("state_reached"),
             "evidence_kind": evidence_kind,
+            "contradiction_classes": contradiction_classes,
+            "sibling_focus": lineage.get("sibling_focus"),
+            "sibling_goal": candidate.get("target_end_state"),
+            "sibling_objective": candidate.get("attacker_objective"),
+            "sibling_hypothesis": candidate.get("exploit_hypothesis"),
             "lane_front": lane_front,
             "lane_posture": lane_bias.get("posture"),
             "lane_rationale": lane_bias.get("rationale", []),
             "lane_maturity_levels": lane.get("proof_maturity_levels", []),
             "lane_states_reached": lane.get("state_reached", []),
             "lane_evidence_kinds": lane.get("evidence_kinds", []),
+            "lane_contradiction_classes": lane.get("contradiction_classes", []),
+            "lane_sibling_focuses": lane.get("sibling_focuses", []),
+            "lane_goal_end_states": lane.get("goal_end_states", []),
             "lane_verified_candidates": lane.get("verified_candidates", []),
             "lane_blocked_candidates": lane.get("blocked_candidates", []),
             "evidence_summary": evidence_map.get(evidence_kind, {}) if evidence_kind else {},
@@ -514,11 +564,23 @@ def derive_proof_lanes(summary: dict, strategic_state: dict) -> dict:
                 "proof_maturity_levels": [],
                 "state_reached": [],
                 "evidence_kinds": [],
+                "contradiction_classes": [],
+                "sibling_focuses": [],
+                "goal_end_states": [],
                 "verified_candidates": [],
                 "blocked_candidates": [],
             })
             lane["candidate_count"] += 1
             lane["active_candidates"].append(candidate.get("id"))
+            lineage = candidate.get("candidate_lineage", {}) or {}
+            if lineage.get("sibling_focus"):
+                lane["sibling_focuses"].append(lineage.get("sibling_focus"))
+            if candidate.get("target_end_state"):
+                lane["goal_end_states"].append(candidate.get("target_end_state"))
+            for contradiction_id in candidate.get("supporting_contradictions", []):
+                contradiction_class = proof_contradiction_class(contradiction_id)
+                if contradiction_class:
+                    lane["contradiction_classes"].append(contradiction_class)
             candidate_id = candidate.get("id")
             verification_item = verification_by_id.get(candidate_id, {})
             manifest_entry = manifests.get(candidate_id, {})
@@ -542,6 +604,9 @@ def derive_proof_lanes(summary: dict, strategic_state: dict) -> dict:
             lane["state_reached"] = sorted(set(lane.get("state_reached", [])))
             lane["evidence_kinds"] = sorted(set(lane.get("evidence_kinds", [])))
             lane["active_candidates"] = sorted(set(lane.get("active_candidates", [])))
+            lane["contradiction_classes"] = compact_values(lane.get("contradiction_classes", []))
+            lane["sibling_focuses"] = compact_values(lane.get("sibling_focuses", []))
+            lane["goal_end_states"] = compact_values(lane.get("goal_end_states", []))
             lane["verified_candidates"] = sorted(set(lane.get("verified_candidates", [])))
             lane["blocked_candidates"] = sorted(set(lane.get("blocked_candidates", [])))
             ordered.append(lane)
@@ -550,6 +615,9 @@ def derive_proof_lanes(summary: dict, strategic_state: dict) -> dict:
         lane["state_reached"] = sorted(set(lane.get("state_reached", [])))
         lane["evidence_kinds"] = sorted(set(lane.get("evidence_kinds", [])))
         lane["active_candidates"] = sorted(set(lane.get("active_candidates", [])))
+        lane["contradiction_classes"] = compact_values(lane.get("contradiction_classes", []))
+        lane["sibling_focuses"] = compact_values(lane.get("sibling_focuses", []))
+        lane["goal_end_states"] = compact_values(lane.get("goal_end_states", []))
         lane["verified_candidates"] = sorted(set(lane.get("verified_candidates", [])))
         lane["blocked_candidates"] = sorted(set(lane.get("blocked_candidates", [])))
         ordered.append(lane)
@@ -558,6 +626,8 @@ def derive_proof_lanes(summary: dict, strategic_state: dict) -> dict:
 
 def derive_evidence_summary(summary: dict, strategic_state: dict) -> dict:
     artifacts = summary.get("artifacts", {})
+    board = load_json(Path(artifacts["board"])) if artifacts.get("board") else {}
+    candidate_index = candidate_map(board)
     verification = load_json(Path(artifacts["verification_report"])) if artifacts.get("verification_report") else {}
     by_kind: dict[str, dict] = {}
     for item in verification_items(verification):
@@ -571,6 +641,9 @@ def derive_evidence_summary(summary: dict, strategic_state: dict) -> dict:
             "states_reached": [],
             "maturity_levels": [],
             "confidence_levels": [],
+            "contradiction_classes": [],
+            "sibling_focuses": [],
+            "goal_end_states": [],
             "sample_candidates": [],
         })
         bucket["count"] += 1
@@ -582,11 +655,25 @@ def derive_evidence_summary(summary: dict, strategic_state: dict) -> dict:
             bucket["confidence_levels"].append(item.get("evidence_confidence"))
         if item.get("candidate_id"):
             bucket["sample_candidates"].append(item.get("candidate_id"))
+        candidate = candidate_index.get(item.get("candidate_id"))
+        if candidate:
+            lineage = candidate.get("candidate_lineage", {}) or {}
+            if lineage.get("sibling_focus"):
+                bucket["sibling_focuses"].append(lineage.get("sibling_focus"))
+            if candidate.get("target_end_state"):
+                bucket["goal_end_states"].append(candidate.get("target_end_state"))
+            for contradiction_id in candidate.get("supporting_contradictions", []):
+                contradiction_class = proof_contradiction_class(contradiction_id)
+                if contradiction_class:
+                    bucket["contradiction_classes"].append(contradiction_class)
     evidence_items = []
     for bucket in by_kind.values():
         bucket["states_reached"] = sorted(set(bucket["states_reached"]))
         bucket["maturity_levels"] = sorted(set(bucket["maturity_levels"]))
         bucket["confidence_levels"] = sorted(set(bucket["confidence_levels"]))
+        bucket["contradiction_classes"] = compact_values(bucket["contradiction_classes"])
+        bucket["sibling_focuses"] = compact_values(bucket["sibling_focuses"])
+        bucket["goal_end_states"] = compact_values(bucket["goal_end_states"])
         bucket["sample_candidates"] = sorted(set(bucket["sample_candidates"]))[:5]
         evidence_items.append(bucket)
     evidence_items.sort(key=lambda item: (-item.get("count", 0), item.get("kind", "")))
@@ -620,6 +707,12 @@ def derive_operator_bias(summary: dict, strategic_state: dict, proof_lanes: dict
         else:
             posture = "explore-cautiously"
             rationale.append("lane lacks typed execution evidence")
+        if lane.get("contradiction_classes"):
+            rationale.append(f"contradiction classes: {', '.join(lane.get('contradiction_classes', [])[:3])}")
+        if lane.get("sibling_focuses"):
+            rationale.append(f"sibling focuses: {', '.join(lane.get('sibling_focuses', [])[:3])}")
+            if lane.get("goal_end_states"):
+                rationale.append(f"goal end-states: {', '.join(lane.get('goal_end_states', [])[:2])}")
         front_bias.append({
             "front": lane.get("front"),
             "posture": posture,
@@ -671,11 +764,11 @@ def render_skill_md(summary: dict, skill_name: str, strategic_state: dict, proof
         for family in strategic_state.get("branch_families", {}).get("families", [])[:5]
     ) or "- none recorded"
     proof_lane_lines = "\n".join(
-        f"- {lane['front']}: maturity {', '.join(lane.get('proof_maturity_levels', []) or ['none'])}; states {', '.join(lane.get('state_reached', []) or ['none'])}; evidence {', '.join(lane.get('evidence_kinds', []) or ['none'])}"
+        f"- {lane['front']}: maturity {', '.join(lane.get('proof_maturity_levels', []) or ['none'])}; states {', '.join(lane.get('state_reached', []) or ['none'])}; evidence {', '.join(lane.get('evidence_kinds', []) or ['none'])}; contradiction classes {', '.join(lane.get('contradiction_classes', []) or ['none'])}; sibling focuses {', '.join(lane.get('sibling_focuses', []) or ['none'])}; goal end-states {', '.join(lane.get('goal_end_states', []) or ['none'])}"
         for lane in proof_lanes.get('lanes', [])[:6]
     ) or "- none recorded"
     evidence_lines = "\n".join(
-        f"- {item['kind']}: count {item.get('count', 0)}, states {', '.join(item.get('states_reached', []) or ['none'])}, confidence {', '.join(item.get('confidence_levels', []) or ['none'])}"
+        f"- {item['kind']}: count {item.get('count', 0)}, states {', '.join(item.get('states_reached', []) or ['none'])}, confidence {', '.join(item.get('confidence_levels', []) or ['none'])}, contradiction classes {', '.join(item.get('contradiction_classes', []) or ['none'])}, sibling focuses {', '.join(item.get('sibling_focuses', []) or ['none'])}, goal end-states {', '.join(item.get('goal_end_states', []) or ['none'])}"
         for item in evidence_summary.get('evidence', [])[:6]
     ) or "- none recorded"
     operator_bias_lines = "\n".join(
