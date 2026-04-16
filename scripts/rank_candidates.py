@@ -121,7 +121,59 @@ def economic_pressure(candidate: dict) -> tuple[int, dict]:
     }
 
 
-def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contradiction_lookup: set[str]) -> tuple[int, dict]:
+def branch_root(candidate: dict) -> str:
+    lineage = candidate.get("candidate_lineage", {}) or {}
+    return lineage.get("root_candidate") or candidate.get("id", "unknown")
+
+
+def lineage_entries(candidate: dict) -> list[dict]:
+    lineage = candidate.get("candidate_lineage", {}) or {}
+    return lineage.get("lineage", []) or []
+
+
+def branch_metrics(board: dict) -> tuple[dict[str, int], dict[str, int]]:
+    family_sizes = {}
+    family_active = {}
+    for candidate in board.get("chain_candidates", []):
+        root = branch_root(candidate)
+        family_sizes[root] = family_sizes.get(root, 0) + 1
+        if candidate.get("maturity") not in {"blocked", "verified", "falsified"}:
+            family_active[root] = family_active.get(root, 0) + 1
+    return family_sizes, family_active
+
+
+def branch_decay(candidate: dict, family_sizes: dict[str, int], family_active: dict[str, int]) -> tuple[int, dict]:
+    lineage = candidate.get("candidate_lineage", {}) or {}
+    variant = lineage.get("variant", "primary")
+    root = branch_root(candidate)
+    history = lineage_entries(candidate)
+    variant_repeats = sum(1 for item in history if item.get("to_variant") == variant)
+    failed_nodes = [item.get("failed_node") for item in history if item.get("failed_node")]
+    repeated_failed_node = 0
+    if failed_nodes:
+        repeated_failed_node = max(failed_nodes.count(node) for node in set(failed_nodes))
+    depth = len(history)
+    family_size = family_sizes.get(root, 1)
+    family_active_count = family_active.get(root, 0)
+
+    penalty = 0
+    penalty += max(variant_repeats - 1, 0) * 6
+    penalty += max(repeated_failed_node - 1, 0) * 5
+    penalty += max(depth - 2, 0) * 2
+    penalty += max(family_active_count - 1, 0) * 2
+    penalty += max(family_size - 3, 0)
+
+    return penalty, {
+        "root_candidate": root,
+        "family_size": family_size,
+        "family_active_count": family_active_count,
+        "variant_repeats": variant_repeats,
+        "repeated_failed_node": repeated_failed_node,
+        "branch_decay_penalty": penalty,
+    }
+
+
+def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contradiction_lookup: set[str], family_sizes: dict[str, int], family_active: dict[str, int]) -> tuple[int, dict]:
     priorities = []
     contradiction_pressure = 0
     front_names = []
@@ -148,6 +200,7 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
     variant = lineage.get("variant", "primary")
     variant_bonus = 4 if variant != "primary" else 0
     branch_depth = len(lineage.get("lineage", []))
+    branch_penalty, branch_reasoning = branch_decay(candidate, family_sizes, family_active)
 
     score = 100
     score -= front_priority * 10
@@ -161,6 +214,7 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
     score += economic_bonus
     score += variant_bonus
     score += min(branch_depth, 3)
+    score -= branch_penalty
     score -= blocker_penalty * 4
     score -= prereq_penalty * 2
 
@@ -176,6 +230,7 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
         "variant": variant,
         "variant_bonus": variant_bonus,
         "branch_depth": branch_depth,
+        "branch": branch_reasoning,
         "fronts": sorted(set(front_names)),
         "economic": economic_reasoning,
     }
@@ -184,10 +239,11 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
 def rank_candidates(board: dict, fronts_payload: dict) -> dict:
     primitive_front_map = front_priority_map(fronts_payload, board)
     contradiction_lookup = {item["id"] for item in board.get("contradictions", [])}
+    family_sizes, family_active = branch_metrics(board)
     ranked = []
     candidate_map = {candidate["id"]: candidate for candidate in board.get("chain_candidates", [])}
     for candidate in board.get("chain_candidates", []):
-        score, reasoning = score_candidate(candidate, primitive_front_map, contradiction_lookup)
+        score, reasoning = score_candidate(candidate, primitive_front_map, contradiction_lookup, family_sizes, family_active)
         ranked.append(
             {
                 "candidate_id": candidate["id"],

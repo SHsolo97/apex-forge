@@ -107,14 +107,66 @@ def branch_family_summary(board: dict, rankings: dict | None = None) -> dict:
     }
 
 
-def available_branch_attempts(board: dict) -> set[str]:
-    attempts = set()
+def branch_family_index(board: dict) -> dict[str, list[dict]]:
+    families = {}
     for candidate in board.get("chain_candidates", []):
-        if candidate.get("maturity") in {"verified", "falsified", "blocked"}:
+        families.setdefault(branch_root(candidate), []).append(candidate)
+    return families
+
+
+def candidate_decay_metrics(candidate: dict) -> dict:
+    lineage = candidate.get("candidate_lineage", {}) or {}
+    history = lineage.get("lineage", []) or []
+    variant = candidate_variant(candidate)
+    variant_repeats = sum(1 for item in history if item.get("to_variant") == variant)
+    failed_nodes = [item.get("failed_node") for item in history if item.get("failed_node")]
+    repeated_failed_node = max((failed_nodes.count(node) for node in set(failed_nodes)), default=0)
+    return {
+        "variant_repeats": variant_repeats,
+        "repeated_failed_node": repeated_failed_node,
+        "branch_depth": len(history),
+    }
+
+
+def branch_is_exhausted(candidate: dict, siblings: list[dict]) -> bool:
+    metrics = candidate_decay_metrics(candidate)
+    if metrics["variant_repeats"] >= 3:
+        return True
+    if metrics["repeated_failed_node"] >= 3:
+        return True
+    if metrics["branch_depth"] >= 5:
+        return True
+    candidate_score = candidate.get("_rank_score", 0)
+    stronger_siblings = 0
+    for sibling in siblings:
+        if sibling.get("id") == candidate.get("id"):
             continue
-        if candidate.get("execution_medium") != "foundry":
+        if sibling.get("maturity") in {"blocked", "verified", "falsified"}:
             continue
-        attempts.add(branch_attempt_key(candidate))
+        sibling_score = sibling.get("_rank_score", 0)
+        if sibling_score >= candidate_score + 8:
+            stronger_siblings += 1
+    return stronger_siblings >= 2
+
+
+def available_branch_attempts(board: dict, rankings: dict | None = None) -> set[str]:
+    ranking_map = {item["candidate_id"]: item for item in (rankings or {}).get("ranked_candidates", [])}
+    families = branch_family_index(board)
+    attempts = set()
+    for family_candidates in families.values():
+        for candidate in family_candidates:
+            candidate["_rank_score"] = ranking_map.get(candidate.get("id"), {}).get("score", 0)
+        for candidate in family_candidates:
+            if candidate.get("maturity") in {"verified", "falsified", "blocked"}:
+                continue
+            if candidate.get("execution_medium") != "foundry":
+                continue
+            if branch_is_exhausted(candidate, family_candidates):
+                continue
+            attempts.add(branch_attempt_key(candidate))
+    for family_candidates in families.values():
+        for candidate in family_candidates:
+            candidate.pop("_rank_score", None)
     return attempts
 
 
@@ -246,7 +298,7 @@ def main() -> None:
             for member in family.get("members", []):
                 if member["candidate_id"] not in prior_ids:
                     new_branch_candidates.append(member["candidate_id"])
-        remaining_branch_attempts = sorted(available_branch_attempts(current_board_payload) - attempted_attempts)
+        remaining_branch_attempts = sorted(available_branch_attempts(current_board_payload, current_rankings_payload) - attempted_attempts)
         emitted_submission_dir = run_script(
             scripts_dir / "generate_submission_bundle.py",
             str(emitted_verification),
