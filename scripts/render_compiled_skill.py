@@ -207,6 +207,21 @@ def branch_conversion_contract(packet: dict) -> dict:
     }
 
 
+def lane_conversion_program(lane: dict) -> dict:
+    observed_state = (lane.get("state_reached") or ["unknown-observed-state"])[0]
+    desired_end_state = (lane.get("goal_end_states") or ["unknown-end-state"])[0]
+    contradiction_classes = lane.get("contradiction_classes", []) or []
+    goal_classes = goal_signals(desired_end_state, " ".join(lane.get("sibling_focuses", [])))
+    return {
+        "front": lane.get("front"),
+        "observed_state": observed_state,
+        "desired_end_state": desired_end_state,
+        "contradiction_classes": contradiction_classes,
+        "goal_classes": goal_classes,
+        "success_condition": f"Convert `{observed_state}` into `{desired_end_state}` for the {lane.get('front', 'active')} lane.",
+    }
+
+
 def render_subagent_profiles_reference(profiles: list[dict]) -> str:
     return json.dumps({"subagents": profiles}, indent=2, sort_keys=True) + "\n"
 
@@ -654,6 +669,7 @@ def derive_proof_lanes(summary: dict, strategic_state: dict) -> dict:
                 "contradiction_classes": [],
                 "sibling_focuses": [],
                 "goal_end_states": [],
+                "conversion_programs": [],
                 "verified_candidates": [],
                 "blocked_candidates": [],
             })
@@ -664,6 +680,11 @@ def derive_proof_lanes(summary: dict, strategic_state: dict) -> dict:
                 lane["sibling_focuses"].append(lineage.get("sibling_focus"))
             if candidate.get("target_end_state"):
                 lane["goal_end_states"].append(candidate.get("target_end_state"))
+            lane["conversion_programs"].append({
+                "observed_state": ((verification_by_id.get(candidate.get("id"), {}) or {}).get("execution_evidence", {}) or {}).get("state_reached") or (((verification_by_id.get(candidate.get("id"), {}) or {}).get("trace_summary") or {}).get("state_reached")) or "unknown-observed-state",
+                "desired_end_state": candidate.get("target_end_state") or candidate.get("attacker_objective") or "unknown-end-state",
+                "goal_classes": goal_signals(candidate.get("target_end_state"), candidate.get("attacker_objective"), candidate.get("exploit_hypothesis")),
+            })
             for contradiction_id in candidate.get("supporting_contradictions", []):
                 contradiction_class = proof_contradiction_class(contradiction_id)
                 if contradiction_class:
@@ -694,6 +715,7 @@ def derive_proof_lanes(summary: dict, strategic_state: dict) -> dict:
             lane["contradiction_classes"] = compact_values(lane.get("contradiction_classes", []))
             lane["sibling_focuses"] = compact_values(lane.get("sibling_focuses", []))
             lane["goal_end_states"] = compact_values(lane.get("goal_end_states", []))
+            lane["conversion_programs"] = [lane_conversion_program(lane)] if lane.get("goal_end_states") or lane.get("state_reached") else []
             lane["verified_candidates"] = sorted(set(lane.get("verified_candidates", [])))
             lane["blocked_candidates"] = sorted(set(lane.get("blocked_candidates", [])))
             ordered.append(lane)
@@ -705,6 +727,7 @@ def derive_proof_lanes(summary: dict, strategic_state: dict) -> dict:
         lane["contradiction_classes"] = compact_values(lane.get("contradiction_classes", []))
         lane["sibling_focuses"] = compact_values(lane.get("sibling_focuses", []))
         lane["goal_end_states"] = compact_values(lane.get("goal_end_states", []))
+        lane["conversion_programs"] = [lane_conversion_program(lane)] if lane.get("goal_end_states") or lane.get("state_reached") else []
         lane["verified_candidates"] = sorted(set(lane.get("verified_candidates", [])))
         lane["blocked_candidates"] = sorted(set(lane.get("blocked_candidates", [])))
         ordered.append(lane)
@@ -731,6 +754,7 @@ def derive_evidence_summary(summary: dict, strategic_state: dict) -> dict:
             "contradiction_classes": [],
             "sibling_focuses": [],
             "goal_end_states": [],
+            "conversion_programs": [],
             "sample_candidates": [],
         })
         bucket["count"] += 1
@@ -753,6 +777,11 @@ def derive_evidence_summary(summary: dict, strategic_state: dict) -> dict:
                 contradiction_class = proof_contradiction_class(contradiction_id)
                 if contradiction_class:
                     bucket["contradiction_classes"].append(contradiction_class)
+            bucket["conversion_programs"].append({
+                "observed_state": evidence.get("state_reached") or "unknown-observed-state",
+                "desired_end_state": candidate.get("target_end_state") or candidate.get("attacker_objective") or "unknown-end-state",
+                "goal_classes": goal_signals(candidate.get("target_end_state"), candidate.get("attacker_objective"), candidate.get("exploit_hypothesis")),
+            })
     evidence_items = []
     for bucket in by_kind.values():
         bucket["states_reached"] = sorted(set(bucket["states_reached"]))
@@ -761,6 +790,11 @@ def derive_evidence_summary(summary: dict, strategic_state: dict) -> dict:
         bucket["contradiction_classes"] = compact_values(bucket["contradiction_classes"])
         bucket["sibling_focuses"] = compact_values(bucket["sibling_focuses"])
         bucket["goal_end_states"] = compact_values(bucket["goal_end_states"])
+        bucket["conversion_programs"] = [{
+            "observed_state": item.get("observed_state", "unknown-observed-state"),
+            "desired_end_state": item.get("desired_end_state", "unknown-end-state"),
+            "goal_classes": item.get("goal_classes", []),
+        } for item in bucket.get("conversion_programs", [])[:3]]
         bucket["sample_candidates"] = sorted(set(bucket["sample_candidates"]))[:5]
         evidence_items.append(bucket)
     evidence_items.sort(key=lambda item: (-item.get("count", 0), item.get("kind", "")))
@@ -804,6 +838,7 @@ def derive_operator_bias(summary: dict, strategic_state: dict, proof_lanes: dict
             "front": lane.get("front"),
             "posture": posture,
             "rationale": rationale,
+            "conversion_programs": lane.get("conversion_programs", [])[:2],
         })
     avoid = []
     for blocker in blockers[:8]:
@@ -851,7 +886,7 @@ def render_skill_md(summary: dict, skill_name: str, strategic_state: dict, proof
         for family in strategic_state.get("branch_families", {}).get("families", [])[:5]
     ) or "- none recorded"
     proof_lane_lines = "\n".join(
-        f"- {lane['front']}: maturity {', '.join(lane.get('proof_maturity_levels', []) or ['none'])}; states {', '.join(lane.get('state_reached', []) or ['none'])}; evidence {', '.join(lane.get('evidence_kinds', []) or ['none'])}; contradiction classes {', '.join(lane.get('contradiction_classes', []) or ['none'])}; sibling focuses {', '.join(lane.get('sibling_focuses', []) or ['none'])}; goal end-states {', '.join(lane.get('goal_end_states', []) or ['none'])}"
+        f"- {lane['front']}: maturity {', '.join(lane.get('proof_maturity_levels', []) or ['none'])}; states {', '.join(lane.get('state_reached', []) or ['none'])}; evidence {', '.join(lane.get('evidence_kinds', []) or ['none'])}; contradiction classes {', '.join(lane.get('contradiction_classes', []) or ['none'])}; sibling focuses {', '.join(lane.get('sibling_focuses', []) or ['none'])}; goal end-states {', '.join(lane.get('goal_end_states', []) or ['none'])}; conversion {((lane.get('conversion_programs') or [{}])[0]).get('observed_state', 'unknown')} -> {((lane.get('conversion_programs') or [{}])[0]).get('desired_end_state', 'unknown')}"
         for lane in proof_lanes.get('lanes', [])[:6]
     ) or "- none recorded"
     evidence_lines = "\n".join(
@@ -859,7 +894,7 @@ def render_skill_md(summary: dict, skill_name: str, strategic_state: dict, proof
         for item in evidence_summary.get('evidence', [])[:6]
     ) or "- none recorded"
     operator_bias_lines = "\n".join(
-        f"- {item['front']}: {item.get('posture')} because {', '.join(item.get('rationale', []) or ['no rationale'])}"
+        f"- {item['front']}: {item.get('posture')} because {', '.join(item.get('rationale', []) or ['no rationale'])}; conversion {((item.get('conversion_programs') or [{}])[0]).get('observed_state', 'unknown')} -> {((item.get('conversion_programs') or [{}])[0]).get('desired_end_state', 'unknown')}"
         for item in operator_bias.get('front_bias', [])[:6]
     ) or "- none recorded"
 
