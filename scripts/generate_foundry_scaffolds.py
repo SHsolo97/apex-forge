@@ -20,36 +20,11 @@ FUNCTION_RE = re.compile(
 SKIP_PARTS = {".git", "node_modules", "lib", "cache", "out", ".apex"}
 
 
-SEQUENCE_HINTS = {
-    "accounting and solvency": (("deposit", "mint", "borrow"), ("withdraw", "redeem", "settle")),
-    "oracle and pricing": (("updateOracle", "setPrice", "poke", "swap"), ("borrow", "liquidate", "redeem", "withdraw")),
-    "authority and governance": (("propose", "queue", "execute", "set"), ("upgrade", "pause", "emergency", "sweep")),
-    "composability and imported trust": (("swap", "flash", "callback", "execute"), ("withdraw", "settle", "redeem", "liquidate")),
-    "hostile token semantics": (("approve", "transfer", "transferFrom", "mint"), ("deposit", "withdraw", "redeem", "settle")),
-    "mev and ordering": (("submit", "queue", "bid", "claim"), ("settle", "execute", "liquidate", "swap")),
-    "griefing and liveness": (("queue", "claim", "settle", "request"), ("finalize", "withdraw", "complete", "process")),
-    "upgrade and initialization": (("initialize", "reinitialize", "upgradeTo"), ("sweep", "set", "transferOwnership")),
-    "lifecycle and settlement timing": (("queue", "request", "claim", "rebalance"), ("settle", "finalize", "withdraw", "process")),
-    "cross-chain messaging": (("relay", "send", "receive", "deliver"), ("execute", "mint", "unlock", "withdraw")),
-}
-
-ASSERTION_HINTS = {
-    "inv-accounting": [
-        "Assert accounting storage no longer matches asset movement expectations.",
-        "Assert total assets, shares, or liabilities move out of sync after the exploit path.",
-    ],
-    "inv-authority": [
-        "Assert an unauthorized caller can reach a privileged state transition.",
-        "Assert a role-protected action succeeds without the intended authority boundary.",
-    ],
-    "inv-integrations": [
-        "Assert imported dependency behavior breaks a local safety assumption.",
-        "Assert external trust or callback behavior changes protocol state beyond intended bounds.",
-    ],
-    "inv-lifecycle": [
-        "Assert users cannot complete the intended lifecycle after the exploit sequence.",
-        "Assert queue, settlement, or timing state becomes irrecoverably skewed.",
-    ],
+FALLBACK_FUNCTION_MARKERS = {
+    "setup": ("init", "configure", "seed", "set", "create"),
+    "trigger": ("deposit", "mint", "borrow", "queue", "request", "update", "swap", "relay"),
+    "transition": ("withdraw", "redeem", "settle", "execute", "liquidate", "claim", "finalize", "unlock"),
+    "assertion": (),
 }
 
 
@@ -94,6 +69,17 @@ def pascal_case(value: str) -> str:
 def camel_case(value: str) -> str:
     pascal = pascal_case(value)
     return pascal[:1].lower() + pascal[1:] if pascal else "candidate"
+
+
+def unique(items: list[str]) -> list[str]:
+    seen = set()
+    result = []
+    for item in items:
+        if not item or item in seen:
+            continue
+        seen.add(item)
+        result.append(item)
+    return result
 
 
 def select_candidates(board: dict, rankings: dict, limit: int, excluded_ids: set[str]) -> list[dict]:
@@ -214,9 +200,9 @@ def build_setup_steps(candidate: dict, resolved_contracts: list[dict]) -> list[s
             )
         else:
             steps.append(f"Bind {contract['name']} to a deployed instance or fixture before the exploit sequence.")
-    for prerequisite in candidate.get("prerequisites", []):
-        steps.append(prerequisite)
-    return steps[:8]
+    steps.extend(candidate.get("setup_requirements", []))
+    steps.extend(candidate.get("prerequisites", []))
+    return unique(steps)[:12]
 
 
 def pick_function(functions: list[dict], preferred_markers: tuple[str, ...], fallback_index: int = 0) -> dict | None:
@@ -230,74 +216,97 @@ def pick_function(functions: list[dict], preferred_markers: tuple[str, ...], fal
     return None
 
 
-def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict]) -> list[str]:
-    fronts = candidate.get("fronts", []) or []
-    primary_front = fronts[0] if fronts else None
-    openers, closers = SEQUENCE_HINTS.get(primary_front or "", ((), ()))
-    steps = ["Establish attacker-controlled baseline state and actor addresses."]
+def stage_from_text(text: str) -> str:
+    lowered = text.lower()
+    if any(term in lowered for term in ("setup", "bind", "deploy", "fixture", "precondition", "baseline")):
+        return "setup"
+    if any(term in lowered for term in ("assert", "prove", "final state", "break ", "resolve tension")):
+        return "assertion"
+    if any(term in lowered for term in ("transition", "settle", "withdraw", "redeem", "execute", "liquidate", "claim", "unlock")):
+        return "transition"
+    return "trigger"
 
+
+def sequence_step_from_state_target(target: str, resolved_contracts: list[dict]) -> str:
+    lowered_target = target.lower()
     for contract in resolved_contracts:
-        if not contract.get("resolved"):
-            steps.append(f"Resolve and bind {contract['name']} before attempting the chain.")
-            continue
+        contract_name = contract.get("name", "")
         functions = contract.get("callable_functions", [])
-        opener = pick_function(functions, openers, 0)
-        closer = pick_function(functions, closers, 1)
-        if opener:
-            steps.append(f"Invoke {contract['name']}.{opener['signature']} to open the exploit state transition.")
-        else:
-            steps.append(f"Construct an attacker-controlled entrypoint against {contract['name']}.")
-        if closer and (not opener or closer["signature"] != opener["signature"]):
-            steps.append(f"Follow with {contract['name']}.{closer['signature']} to crystallize the end-state.")
+        if contract_name and contract_name.lower() in lowered_target:
+            fn = pick_function(functions, FALLBACK_FUNCTION_MARKERS["trigger"], 0)
+            if fn:
+                return f"Use {contract_name}.{fn['signature']} to begin driving the state target `{target}`."
+            return f"Drive the `{target}` state target through {contract_name}."
+        for fn in functions:
+            if fn["name"].lower() in lowered_target:
+                return f"Invoke {contract_name}.{fn['signature']} to satisfy state target `{target}`."
+    return f"Construct a transition that satisfies state target `{target}`."
 
-    for blocker in candidate.get("blocker_assumptions", [])[:2]:
-        steps.append(f"Resolve blocker before final proof hardening: {blocker}")
 
+def sequence_step_from_contradiction(contradiction_id: str, evidence: list[str], resolved_contracts: list[dict]) -> str:
+    evidence_text = " ".join(evidence).lower()
+    for contract in resolved_contracts:
+        for fn in contract.get("callable_functions", []):
+            if fn["name"].lower() in evidence_text:
+                return f"Pressure contradiction `{contradiction_id}` through {contract['name']}.{fn['signature']} using evidence-backed state shaping."
+    if evidence:
+        return f"Pressure contradiction `{contradiction_id}` using evidence surfaces: {', '.join(evidence[:3])}."
+    return f"Pressure contradiction `{contradiction_id}` directly in the exploit sequence."
+
+
+def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict]) -> list[str]:
+    steps = []
+    steps.append("Establish attacker-controlled baseline state and actor addresses.")
+    for requirement in candidate.get("setup_requirements", [])[:4]:
+        steps.append(f"Satisfy setup requirement: {requirement}")
+    for contradiction_id in candidate.get("supporting_contradictions", [])[:3]:
+        evidence = candidate.get("supporting_contradiction_evidence", {}).get(contradiction_id, [])
+        steps.append(sequence_step_from_contradiction(contradiction_id, evidence, resolved_contracts))
+    for target in candidate.get("state_transition_targets", [])[:4]:
+        steps.append(sequence_step_from_state_target(target, resolved_contracts))
+    if not candidate.get("supporting_contradictions") and not candidate.get("state_transition_targets"):
+        for contract in resolved_contracts[:2]:
+            fn = pick_function(contract.get("callable_functions", []), FALLBACK_FUNCTION_MARKERS["trigger"], 0)
+            if fn:
+                steps.append(f"Invoke {contract['name']}.{fn['signature']} to open the exploit state transition.")
     steps.append(f"Assert the protocol lands in the target end-state: {candidate.get('target_end_state', 'protocol failure')}")
-    deduped = []
-    seen = set()
-    for step in steps:
-        if step in seen:
-            continue
-        seen.add(step)
-        deduped.append(step)
-    return deduped[:8]
+    return unique(steps)[:10]
 
 
 def build_attack_steps(candidate: dict, resolved_contracts: list[dict], transaction_sequence: list[str]) -> list[str]:
     steps = []
-    for contract in resolved_contracts:
-        functions = contract.get("callable_functions", [])
-        if not functions:
-            continue
-        suggested = ", ".join(item["name"] for item in functions[:3])
-        steps.append(f"Pressure {contract['name']} through callable surfaces such as {suggested}.")
-    steps.append(candidate.get("exploit_hypothesis", "Drive the candidate toward its target end-state."))
+    steps.append(candidate.get("attacker_objective") or candidate.get("exploit_hypothesis", "Drive the candidate toward its target end-state."))
+    for primitive_id in candidate.get("supporting_primitives", [])[:4]:
+        steps.append(f"Use primitive `{primitive_id}` as part of the exploit chain.")
+    for contradiction_id in candidate.get("supporting_contradictions", [])[:3]:
+        steps.append(f"Collapse contradiction `{contradiction_id}` before attempting end-state extraction.")
     steps.extend(transaction_sequence[:4])
-    return steps[:8]
+    return unique(steps)[:10]
 
 
 def build_assertions(candidate: dict, transaction_sequence: list[str]) -> list[str]:
-    end_state = candidate.get("target_end_state", "")
-    assertions = [f"Assert the final state proves: {end_state}"] if end_state else []
-    for invariant in candidate.get("affected_invariants", []):
-        assertions.extend(ASSERTION_HINTS.get(invariant, [f"Break invariant {invariant} under adversarial execution."]))
+    assertions = []
+    assertions.extend(candidate.get("assertion_targets", []))
+    assertions.extend(candidate.get("falsification_conditions", [])[:2])
     if transaction_sequence:
         assertions.append("Assert the exploit path succeeds only after the planned sequence, not from baseline setup alone.")
-    deduped = []
-    seen = set()
-    for assertion in assertions:
-        if assertion in seen:
-            continue
-        seen.add(assertion)
-        deduped.append(assertion)
-    return deduped[:6] or ["Replace the placeholder assertion with a measurable protocol failure condition."]
+    if not assertions:
+        assertions.append("Replace the placeholder assertion with a measurable protocol failure condition.")
+    return unique(assertions)[:8]
+
+
+def proof_plan_state(candidate: dict, transaction_sequence: list[str], success_assertions: list[str]) -> dict:
+    existing = dict(candidate.get("proof_plan_state", {}))
+    existing["plan_nodes"] = existing.get("plan_nodes", ["setup", "trigger", "transition", "assertion"])
+    existing["sequence_nodes"] = unique(existing.get("sequence_nodes", []) + transaction_sequence)
+    existing["assertion_nodes"] = unique(existing.get("assertion_nodes", []) + success_assertions)
+    return existing
 
 
 def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_root: Path, resolved_contracts: list[dict]) -> dict:
     candidate = item["candidate"]
     ranking = item["ranking"]
-    transaction_sequence = build_transaction_sequence(ranking, resolved_contracts)
+    transaction_sequence = build_transaction_sequence(candidate, resolved_contracts)
     success_assertions = build_assertions(candidate, transaction_sequence)
     return {
         "candidate_id": candidate["id"],
@@ -312,11 +321,19 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
         "target_contracts": candidate.get("target_contracts", []),
         "resolved_target_contracts": resolved_contracts,
         "exploit_hypothesis": candidate.get("exploit_hypothesis", ""),
+        "attacker_objective": candidate.get("attacker_objective", ""),
+        "supporting_contradictions": candidate.get("supporting_contradictions", []),
+        "supporting_contradiction_evidence": candidate.get("supporting_contradiction_evidence", {}),
+        "supporting_primitives": candidate.get("supporting_primitives", []),
         "blocker_assumptions": candidate.get("blocker_assumptions", []),
+        "open_blockers": candidate.get("open_blockers", []),
+        "resolved_blockers": candidate.get("resolved_blockers", []),
         "prerequisites": candidate.get("prerequisites", []),
         "setup_steps": build_setup_steps(candidate, resolved_contracts),
+        "state_transition_targets": candidate.get("state_transition_targets", []),
         "attack_steps": build_attack_steps(candidate, resolved_contracts, transaction_sequence),
         "success_assertions": success_assertions,
+        "falsification_conditions": candidate.get("falsification_conditions", []),
         "scaffold_status": "generated",
         "workspace": str(workspace),
         "project_root": str(project_root),
@@ -328,7 +345,8 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
             "transaction ordering control as needed",
         ],
         "transaction_sequence": transaction_sequence,
-        "proof_state": "sequenced-placeholder",
+        "proof_state": "contradiction-planned",
+        "proof_plan_state": proof_plan_state(candidate, transaction_sequence, success_assertions),
         "project_files": {
             "test_file": str(test_file),
             "metadata_file": "proof-context.json",
@@ -423,6 +441,7 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     target_end_state = escape_solidity_string(candidate.get("target_end_state", ""))
     title = escape_solidity_string(candidate["title"])
     hypothesis = escape_solidity_string(candidate.get("exploit_hypothesis", ""))
+    objective = escape_solidity_string(candidate.get("attacker_objective", ""))
     imports = render_imports(manifest_entry.get("resolved_target_contracts", []))
     import_block = f"{imports}\n\n" if imports else ""
     sequence_invocations = "\n".join(
@@ -431,6 +450,9 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     assertion_lines = "\n".join(
         f"        // ASSERT: {assertion}" for assertion in manifest_entry.get("success_assertions", [])
     ) or "        // ASSERT: replace with a measurable failure condition"
+    contradiction_lines = render_comment_block(manifest_entry.get("supporting_contradictions", []))
+    primitive_lines = render_comment_block(manifest_entry.get("supporting_primitives", []))
+    falsification_lines = render_comment_block(manifest_entry.get("falsification_conditions", []))
     return f'''// SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
@@ -450,10 +472,17 @@ contract {contract_name} {{
         // Affected invariants: {invariants}
         // Expected end-state: {target_end_state}
         // Exploit hypothesis: {hypothesis}
+        // Attacker objective: {objective}
 {render_setup_body(manifest_entry)}
     }}
 
     function test_ExploitPath() public {{
+        // Supporting contradictions:
+{contradiction_lines}
+
+        // Supporting primitives:
+{primitive_lines}
+
         // Attack pressure plan:
 {render_comment_block(manifest_entry.get("attack_steps", []))}
 
@@ -464,6 +493,9 @@ contract {contract_name} {{
 
         // Success assertions to replace placeholder logic:
 {assertion_lines}
+
+        // Falsification conditions to keep in mind while hardening:
+{falsification_lines}
         revert AssertionFailed("assertion placeholder: implement protocol end-state checks");
     }}
 
@@ -512,7 +544,7 @@ contract PlaceholderTarget {
                 "",
                 f"Target workspace: `{workspace}`",
                 "",
-                "These tests are generated proof harnesses. They resolve real target contract files when possible, seed setup guidance from candidate structure, synthesize a contradiction-shaped transaction sequence, and fail with explicit step/assertion placeholders until the exploit path is implemented.",
+                "These tests are generated proof harnesses. They resolve real target contract files when possible and derive setup, sequence, and assertion planning from contradiction-native board state, falling back to function matching only for target binding.",
             ]
         )
         + "\n"
