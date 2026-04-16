@@ -96,11 +96,21 @@ They belong in the target workspace and should continue to be updated there.
 2. Use the board, rankings, and proof manifest as the current attack memory.
 3. Deepen or repair proofs in the bound target workspace.
 4. Update verification and submission artifacts in the target workspace rather than duplicating them here.
+
+## Subagent Rule
+
+Do not spawn subagents automatically.
+Only use subagent workflows when the user explicitly asks for subagents or parallel agent work.
+When subagents are used, follow `references/subagents.md` exactly.
 '''
 
 
 def render_runtime_reference(summary: dict) -> str:
     return json.dumps(summary, indent=2, sort_keys=True) + '\n'
+
+
+def render_subagents_reference() -> str:
+    return Path('/home/suhail/Projects/Personal/skills/apex-forge/references/subagents.md').read_text()
 
 
 def render_helper_script(summary: dict) -> str:
@@ -141,6 +151,7 @@ def main() -> None:
     rendered_skill_dir = call_init_skill(args.skill_name, skill_path)
     (rendered_skill_dir / 'SKILL.md').write_text(render_skill_md(summary, args.skill_name))
     (rendered_skill_dir / 'references' / 'bound-runtime.json').write_text(render_runtime_reference(summary))
+    (rendered_skill_dir / 'references' / 'subagents.md').write_text(render_subagents_reference())
     helper = rendered_skill_dir / 'scripts' / 'show_bound_runtime.py'
     helper.write_text(render_helper_script(summary))
     helper.chmod(0o755)

@@ -25,6 +25,7 @@ Load the fixed doctrine set in this order:
 3. Read `references/doctrine/leverage/model-allocation.md` when deciding model mix, subagent force, and context allocation.
 4. Read `references/doctrine/operational/operational-doctrine.md` when deciding force application, pressure posture, and endgame operating mode.
 5. Read `references/doctrine-classification.md` for the doctrine map.
+6. Read `references/subagents.md` whenever the user explicitly asks for subagents or parallel agent work.
 
 ## Fixed Operating Sequence
 
@@ -99,3 +100,9 @@ It is a Web3-native assault forge.
 
 Keep `.apex` runtime artifacts in the target workspace.
 If a target-specific skill is rendered, create it in `${CODEX_HOME:-$HOME/.codex}/skills` by default through the same initializer path used by `skill-creator`.
+
+## Subagent Rule
+
+Do not spawn subagents automatically.
+Only use subagent workflows when the user explicitly asks for subagents or parallel agent work.
+When subagents are used, follow the format and operating guidance in `references/subagents.md`.
