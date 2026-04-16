@@ -48,6 +48,12 @@ def parse_args() -> argparse.Namespace:
         default=[],
         help="Candidate id to exclude from scaffold generation. Can be supplied multiple times.",
     )
+    parser.add_argument(
+        "--exclude-attempt",
+        action="append",
+        default=[],
+        help="Attempt key (<candidate-id>@<variant>) to exclude from scaffold generation. Can be supplied multiple times.",
+    )
     return parser.parse_args()
 
 
@@ -82,7 +88,15 @@ def unique(items: list[str]) -> list[str]:
     return result
 
 
-def select_candidates(board: dict, rankings: dict, limit: int, excluded_ids: set[str]) -> list[dict]:
+def candidate_variant(candidate: dict) -> str:
+    return candidate.get("proof_plan_state", {}).get("variant") or candidate.get("candidate_lineage", {}).get("variant") or "primary"
+
+
+def candidate_attempt_key(candidate: dict) -> str:
+    return f"{candidate['id']}@{candidate_variant(candidate)}"
+
+
+def select_candidates(board: dict, rankings: dict, limit: int, excluded_ids: set[str], excluded_attempts: set[str]) -> list[dict]:
     candidate_map = {candidate["id"]: candidate for candidate in board.get("chain_candidates", [])}
     selected = []
     for ranked in rankings.get("ranked_candidates", []):
@@ -90,6 +104,8 @@ def select_candidates(board: dict, rankings: dict, limit: int, excluded_ids: set
         if not candidate:
             continue
         if ranked["candidate_id"] in excluded_ids:
+            continue
+        if candidate_attempt_key(candidate) in excluded_attempts:
             continue
         if candidate.get("execution_medium") != "foundry":
             continue
@@ -184,8 +200,17 @@ def resolve_target_contracts(candidate: dict, workspace: Path, output_dir: Path,
     return resolved
 
 
+def variant_refinements(candidate: dict) -> list[str]:
+    history = candidate.get("attempt_history", []) or []
+    refinements = [entry.get("recommended_refinement") for entry in history[-3:]]
+    return unique([item for item in refinements if item])
+
+
 def build_setup_steps(candidate: dict, resolved_contracts: list[dict]) -> list[str]:
     steps = []
+    variant = candidate_variant(candidate)
+    if variant == "setup-deepening":
+        steps.append("Rebuild fixture and environment setup before retrying the exploit path.")
     if not resolved_contracts:
         steps.append("Resolve target contracts from the workspace before writing a concrete harness.")
     for contract in resolved_contracts:
@@ -201,8 +226,9 @@ def build_setup_steps(candidate: dict, resolved_contracts: list[dict]) -> list[s
         else:
             steps.append(f"Bind {contract['name']} to a deployed instance or fixture before the exploit sequence.")
     steps.extend(candidate.get("setup_requirements", []))
+    steps.extend(variant_refinements(candidate))
     steps.extend(candidate.get("prerequisites", []))
-    return unique(steps)[:12]
+    return unique(steps)[:14]
 
 
 def pick_function(functions: list[dict], preferred_markers: tuple[str, ...], fallback_index: int = 0) -> dict | None:
@@ -256,7 +282,16 @@ def sequence_step_from_contradiction(contradiction_id: str, evidence: list[str],
 
 def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict]) -> list[str]:
     steps = []
+    variant = candidate_variant(candidate)
+    proof_plan = candidate.get("proof_plan_state", {}) or {}
+    last_failed_node = proof_plan.get("last_failed_node")
     steps.append("Establish attacker-controlled baseline state and actor addresses.")
+    if variant == "sequence-deepening" and last_failed_node:
+        steps.append(f"Re-enter the previously failed sequence node with tighter setup: {last_failed_node}")
+    elif variant == "trigger-deepening" and last_failed_node:
+        steps.append(f"Cross the previously failed trigger boundary deliberately: {last_failed_node}")
+    elif variant == "transition-deepening" and last_failed_node:
+        steps.append(f"Drive the state transition past the prior blocker: {last_failed_node}")
     for requirement in candidate.get("setup_requirements", [])[:4]:
         steps.append(f"Satisfy setup requirement: {requirement}")
     for contradiction_id in candidate.get("supporting_contradictions", [])[:3]:
@@ -264,42 +299,55 @@ def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict]) 
         steps.append(sequence_step_from_contradiction(contradiction_id, evidence, resolved_contracts))
     for target in candidate.get("state_transition_targets", [])[:4]:
         steps.append(sequence_step_from_state_target(target, resolved_contracts))
+    if last_failed_node:
+        steps.append(f"Refine and rerun failed node: {last_failed_node}")
     if not candidate.get("supporting_contradictions") and not candidate.get("state_transition_targets"):
         for contract in resolved_contracts[:2]:
             fn = pick_function(contract.get("callable_functions", []), FALLBACK_FUNCTION_MARKERS["trigger"], 0)
             if fn:
                 steps.append(f"Invoke {contract['name']}.{fn['signature']} to open the exploit state transition.")
     steps.append(f"Assert the protocol lands in the target end-state: {candidate.get('target_end_state', 'protocol failure')}")
-    return unique(steps)[:10]
+    return unique(steps)[:12]
 
 
 def build_attack_steps(candidate: dict, resolved_contracts: list[dict], transaction_sequence: list[str]) -> list[str]:
     steps = []
+    variant = candidate_variant(candidate)
     steps.append(candidate.get("attacker_objective") or candidate.get("exploit_hypothesis", "Drive the candidate toward its target end-state."))
+    steps.append(f"Operate in variant `{variant}` for this wave.")
     for primitive_id in candidate.get("supporting_primitives", [])[:4]:
         steps.append(f"Use primitive `{primitive_id}` as part of the exploit chain.")
     for contradiction_id in candidate.get("supporting_contradictions", [])[:3]:
         steps.append(f"Collapse contradiction `{contradiction_id}` before attempting end-state extraction.")
+    steps.extend(variant_refinements(candidate)[:2])
     steps.extend(transaction_sequence[:4])
-    return unique(steps)[:10]
+    return unique(steps)[:12]
 
 
 def build_assertions(candidate: dict, transaction_sequence: list[str]) -> list[str]:
     assertions = []
+    variant = candidate_variant(candidate)
+    proof_plan = candidate.get("proof_plan_state", {}) or {}
+    if variant == "assertion-deepening" and proof_plan.get("last_failed_node"):
+        assertions.append(f"Re-check previously failed assertion target: {proof_plan['last_failed_node']}")
     assertions.extend(candidate.get("assertion_targets", []))
     assertions.extend(candidate.get("falsification_conditions", [])[:2])
     if transaction_sequence:
         assertions.append("Assert the exploit path succeeds only after the planned sequence, not from baseline setup alone.")
     if not assertions:
         assertions.append("Replace the placeholder assertion with a measurable protocol failure condition.")
-    return unique(assertions)[:8]
+    return unique(assertions)[:9]
 
 
 def proof_plan_state(candidate: dict, transaction_sequence: list[str], success_assertions: list[str]) -> dict:
     existing = dict(candidate.get("proof_plan_state", {}))
+    prior_sequence_nodes = existing.get("sequence_nodes", [])
+    prior_assertion_nodes = existing.get("assertion_nodes", [])
     existing["plan_nodes"] = existing.get("plan_nodes", ["setup", "trigger", "transition", "assertion"])
-    existing["sequence_nodes"] = unique(existing.get("sequence_nodes", []) + transaction_sequence)
-    existing["assertion_nodes"] = unique(existing.get("assertion_nodes", []) + success_assertions)
+    existing["prior_sequence_nodes"] = unique(prior_sequence_nodes)
+    existing["prior_assertion_nodes"] = unique(prior_assertion_nodes)
+    existing["sequence_nodes"] = list(transaction_sequence)
+    existing["assertion_nodes"] = list(success_assertions)
     return existing
 
 
@@ -308,8 +356,12 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
     ranking = item["ranking"]
     transaction_sequence = build_transaction_sequence(candidate, resolved_contracts)
     success_assertions = build_assertions(candidate, transaction_sequence)
+    variant = candidate_variant(candidate)
+    attempt_key = candidate_attempt_key(candidate)
     return {
         "candidate_id": candidate["id"],
+        "candidate_variant": variant,
+        "attempt_key": attempt_key,
         "title": candidate["title"],
         "rank": ranking["rank"],
         "score": ranking["score"],
@@ -571,7 +623,7 @@ def main() -> None:
 
     board = load_json(board_path)
     rankings = load_json(rankings_path)
-    selected = select_candidates(board, rankings, args.top, set(args.exclude_candidate))
+    selected = select_candidates(board, rankings, args.top, set(args.exclude_candidate), set(args.exclude_attempt))
     discovered = discover_contracts(workspace)
 
     tests_dir = output_dir / "test"
@@ -581,7 +633,8 @@ def main() -> None:
     manifest_entries = []
     for item in selected:
         resolved_contracts = resolve_target_contracts(item["candidate"], workspace, output_dir, discovered)
-        contract_name = pascal_case(item["candidate"]["id"]) + "Test"
+        variant_suffix = pascal_case(candidate_variant(item["candidate"]))
+        contract_name = pascal_case(item["candidate"]["id"]) + variant_suffix + "Test"
         test_file = tests_dir / f"{contract_name}.t.sol"
         manifest_entry = build_manifest_entry(item, test_file.relative_to(output_dir), workspace, output_dir, resolved_contracts)
         test_file.write_text(render_test_contract(item, manifest_entry))

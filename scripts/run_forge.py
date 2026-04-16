@@ -84,6 +84,7 @@ def main() -> None:
     emitted_board = run_script(scripts_dir / "build_board.py", str(emitted_terrain), "--output", str(board_path))
 
     attempted_candidates: set[str] = set()
+    attempted_attempts: set[str] = set()
     wave_summaries = []
     emitted_fronts = fronts_path
     emitted_rankings = rankings_path
@@ -124,14 +125,16 @@ def main() -> None:
             "--output-dir",
             str(proof_dir),
         ]
-        for candidate_id in sorted(attempted_candidates):
-            scaffold_args.extend(["--exclude-candidate", candidate_id])
+        for attempt_key in sorted(attempted_attempts):
+            scaffold_args.extend(["--exclude-attempt", attempt_key])
         emitted_proof_dir = run_script(scripts_dir / "generate_foundry_scaffolds.py", *scaffold_args)
 
         manifest_path = emitted_proof_dir / "proof-manifest.json"
         manifest = load_json(manifest_path)
         current_candidates = [proof["candidate_id"] for proof in manifest.get("proofs", [])]
+        current_attempts = [proof.get("attempt_key") or f"{proof['candidate_id']}@{proof.get('candidate_variant', 'primary')}" for proof in manifest.get("proofs", [])]
         attempted_candidates.update(current_candidates)
+        attempted_attempts.update(current_attempts)
         final_manifest_path = manifest_path
 
         if not current_candidates:
@@ -143,6 +146,7 @@ def main() -> None:
                 "verification_report": None,
                 "submission_bundle_dir": None,
                 "candidate_ids": [],
+                "attempt_keys": [],
                 "verified_count": 0,
                 "rejected_count": 0,
             }
@@ -182,6 +186,7 @@ def main() -> None:
             "verification_report": str(emitted_verification),
             "submission_bundle_dir": str(emitted_submission_dir),
             "candidate_ids": current_candidates,
+            "attempt_keys": current_attempts,
             "verified_count": verification.get("verified_count", 0),
             "rejected_count": verification.get("rejected_count", 0),
         }
@@ -201,6 +206,7 @@ def main() -> None:
         "waves_completed": len(wave_summaries),
         "stop_reason": stop_reason,
         "attempted_candidates": sorted(attempted_candidates),
+        "attempted_attempts": sorted(attempted_attempts),
         "artifacts": {
             "terrain": str(emitted_terrain),
             "board": str(emitted_board),
