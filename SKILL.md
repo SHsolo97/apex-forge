@@ -9,7 +9,8 @@ description: Pure Web3 assault-forge scaffold derived from the current apex doct
 
 Use it when the goal is to:
 - operate on Solidity and EVM workspaces only
-- turn a Web3 workspace into a board-backed assault runtime
+- produce runtime artifacts inside the target workspace
+- optionally compile a target-specific skill into the global skills folder
 - move from terrain to attack fronts to proof to verified submission artifacts
 
 Do not treat this skill as a generic multi-domain forge.
@@ -37,6 +38,7 @@ The runtime should operate in this order:
 6. Convert mature candidates into runnable PoCs.
 7. Verify PoCs before treating them as real.
 8. Render submission-ready bundles for verified survivors.
+9. Optionally render a target-specific skill through the `skill-creator` initialization path into the global skills folder.
 
 ## Native Attack Fronts
 
@@ -91,3 +93,9 @@ If a component materially increases pressure toward true Web3 exploit proof, kee
 
 This skill is not a generic auditor generator.
 It is a Web3-native assault forge.
+
+
+## Output Split
+
+Keep `.apex` runtime artifacts in the target workspace.
+If a target-specific skill is rendered, create it in `${CODEX_HOME:-$HOME/.codex}/skills` by default through the same initializer path used by `skill-creator`.

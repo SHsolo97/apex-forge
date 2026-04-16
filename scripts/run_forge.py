@@ -29,6 +29,14 @@ def parse_args() -> argparse.Namespace:
         "--output-root",
         help="Directory for emitted forge artifacts. Defaults to <workspace>/.apex.",
     )
+    parser.add_argument(
+        "--render-skill-name",
+        help="Optional name for a compiled target-specific skill to create in the global skills directory.",
+    )
+    parser.add_argument(
+        "--render-skill-path",
+        help="Optional directory for the compiled skill. Defaults to ${CODEX_HOME:-$HOME/.codex}/skills.",
+    )
     return parser.parse_args()
 
 
@@ -108,9 +116,21 @@ def main() -> None:
             "verification_report": str(emitted_verification),
             "submission_bundle_dir": str(emitted_submission_dir),
         },
+        "compiled_skill": None,
     }
     summary_path = output_root / "forge-run.json"
     write_json(summary_path, summary)
+
+    if args.render_skill_name:
+        compiled_skill_path = run_script(
+            scripts_dir / "render_compiled_skill.py",
+            str(summary_path),
+            args.render_skill_name,
+            *( ["--skill-path", args.render_skill_path] if args.render_skill_path else [] ),
+        )
+        summary["compiled_skill"] = str(compiled_skill_path)
+        write_json(summary_path, summary)
+
     print(summary_path)
 
 
