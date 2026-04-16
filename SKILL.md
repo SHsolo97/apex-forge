@@ -26,6 +26,7 @@ Load the fixed doctrine set in this order:
 4. Read `references/doctrine/operational/operational-doctrine.md` when deciding force application, pressure posture, and endgame operating mode.
 5. Read `references/doctrine-classification.md` for the doctrine map.
 6. Read `references/subagents.md` whenever the user explicitly asks for subagents or parallel agent work.
+7. Read `references/doctrine-completion-roadmap.md` when the task is to deepen the forge itself toward doctrine completion rather than to run it on a target workspace.
 
 ## Fixed Operating Sequence
 
