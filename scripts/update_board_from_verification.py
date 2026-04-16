@@ -97,6 +97,9 @@ def failure_history_entry(rejection: dict) -> dict:
         "recommended_refinement": rejection.get("recommended_refinement"),
         "candidate_variant": rejection.get("candidate_variant", "primary"),
         "progress": rejection.get("progress", {}),
+        "proof_maturity": rejection.get("proof_maturity"),
+        "evidence_confidence": rejection.get("evidence_confidence"),
+        "trace_summary": rejection.get("trace_summary", {}),
         "execution_evidence": rejection.get("execution_evidence", {}),
     }
 
@@ -128,6 +131,8 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
 
     proof_plan = copy.deepcopy(updated.get("proof_plan_state", {}))
     proof_plan["variant"] = variant
+    proof_plan["proof_maturity"] = rejection.get("proof_maturity")
+    proof_plan["evidence_confidence"] = rejection.get("evidence_confidence")
     proof_plan["last_failure_stage"] = rejection.get("failure_stage") or "unknown"
     proof_plan["last_failed_node"] = rejection.get("failed_node")
     proof_plan.setdefault("failure_history", []).append(failure_entry)
@@ -136,6 +141,8 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
     if rejection.get("failed_step_index") is not None:
         proof_plan["last_failed_step_index"] = rejection["failed_step_index"]
     updated["proof_plan_state"] = proof_plan
+    if rejection.get("trace_summary"):
+        updated["last_trace_summary"] = rejection.get("trace_summary", {})
 
     refinement = rejection.get("recommended_refinement")
     if refinement:
@@ -143,7 +150,8 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
         updated.setdefault("falsification_conditions", []).append(f"Falsify if refinement fails again: {refinement}")
 
     stage = rejection.get("failure_stage") or "unknown"
-    evidence = rejection.get("execution_evidence", {}) or {}
+    evidence_bundle = rejection.get("execution_evidence", {}) or {}
+    evidence = evidence_bundle.get("raw", evidence_bundle) if isinstance(evidence_bundle, dict) else {}
     if stage == "setup":
         updated.setdefault("setup_requirements", []).append("Deepen environment and fixture reconstruction before retrying.")
     elif stage == "sequence":

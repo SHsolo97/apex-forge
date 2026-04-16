@@ -169,6 +169,167 @@ def parse_execution_evidence(notes: list[str]) -> dict:
     return evidence
 
 
+def evidence_flags(evidence: dict) -> list[str]:
+    flags = []
+    for key, value in evidence.items():
+        if key in {"kind", "observed_deltas"}:
+            continue
+        if isinstance(value, bool) and value:
+            flags.append(key)
+    return flags
+
+
+def execution_signal_category(evidence: dict) -> str:
+    kind = evidence.get("kind")
+    mapping = {
+        "accounting-observation": "economic-state",
+        "oracle-observation": "oracle-state",
+        "token-observation": "token-semantics",
+        "liveness-observation": "liveness-state",
+        "cross-chain-observation": "message-validation",
+        "mev-observation": "ordering-state",
+    }
+    return mapping.get(kind, "unknown")
+
+
+def state_reached_from_evidence(evidence: dict, failure_stage: str) -> str:
+    if not evidence:
+        mapping = {
+            "setup": "setup-incomplete",
+            "trigger": "trigger-blocked",
+            "sequence": "sequence-incomplete",
+            "transition": "transition-unproven",
+            "assertion": "assertion-unproven",
+            "verified": "verified-end-state",
+        }
+        return mapping.get(failure_stage or "unknown", "unknown")
+    kind = evidence.get("kind")
+    if kind == "accounting-observation":
+        if evidence.get("delta_observed"):
+            return "accounting-delta-observed"
+        if evidence.get("action_succeeded"):
+            return "accounting-path-executed"
+        if evidence.get("action_attempted"):
+            return "accounting-path-attempted"
+    if kind == "oracle-observation":
+        if evidence.get("delta_observed"):
+            return "oracle-delta-observed"
+        if evidence.get("update_succeeded"):
+            return "oracle-update-executed"
+        if evidence.get("read_succeeded"):
+            return "oracle-read-established"
+    if kind == "token-observation":
+        if evidence.get("mismatch_observed"):
+            return "token-mismatch-observed"
+        if evidence.get("delta_observed"):
+            return "token-delta-observed"
+        if evidence.get("transfer_succeeded"):
+            return "token-transfer-executed"
+        if evidence.get("transfer_attempted"):
+            return "token-transfer-attempted"
+    if kind == "liveness-observation":
+        if evidence.get("stuck_observed"):
+            return "stuck-state-observed"
+        if evidence.get("progress_observed"):
+            return "progress-delta-observed"
+        if evidence.get("action_succeeded"):
+            return "liveness-action-executed"
+        if evidence.get("action_attempted"):
+            return "liveness-action-attempted"
+    if kind == "cross-chain-observation":
+        if evidence.get("replay_observed") or evidence.get("delta_observed"):
+            return "cross-chain-acceptance-observed"
+        if evidence.get("action_succeeded"):
+            return "cross-chain-path-executed"
+        if evidence.get("action_attempted"):
+            return "cross-chain-path-attempted"
+    if kind == "mev-observation":
+        if evidence.get("ordering_observed"):
+            return "ordering-delta-observed"
+        if evidence.get("first_succeeded") or evidence.get("second_succeeded"):
+            return "ordering-path-executed"
+        if evidence.get("first_attempted") or evidence.get("second_attempted"):
+            return "ordering-path-attempted"
+    return "unknown"
+
+
+def determine_proof_maturity(status: str, failure_stage: str, evidence: dict) -> str:
+    if status == "verified":
+        return "verified"
+    if not evidence:
+        if failure_stage in {"setup", "unknown"}:
+            return "planned"
+        if failure_stage in {"trigger", "sequence"}:
+            return "path-executed"
+        if failure_stage == "transition":
+            return "state-transition-observed"
+        if failure_stage == "assertion":
+            return "assertion-grounded"
+        return "planned"
+    if state_reached_from_evidence(evidence, failure_stage).endswith("observed"):
+        if failure_stage == "assertion":
+            return "assertion-grounded"
+        return "exploit-signal-observed"
+    if any(evidence.get(flag) for flag in (
+        "action_succeeded", "update_succeeded", "transfer_succeeded", "progress_observed",
+        "action_succeeded", "first_succeeded", "second_succeeded", "read_succeeded"
+    )):
+        return "state-transition-observed"
+    if any(evidence.get(flag) for flag in (
+        "action_attempted", "transfer_attempted", "first_attempted", "second_attempted"
+    )):
+        return "path-executed"
+    return "planned"
+
+
+def evidence_confidence(status: str, evidence: dict, notes: list[str]) -> str:
+    if status == "verified":
+        return "high"
+    if not evidence:
+        return "low"
+    observed = state_reached_from_evidence(evidence, "unknown")
+    if observed.endswith("observed"):
+        return "high"
+    if any("compilation failed" in line.lower() for line in notes):
+        return "low"
+    return "medium"
+
+
+def trace_summary(runtime: dict, evidence: dict, failure_stage: str, failed_node: str | None) -> dict:
+    notes = runtime.get("notes", []) or []
+    return {
+        "state_reached": state_reached_from_evidence(evidence, failure_stage),
+        "failed_node": failed_node,
+        "signal_category": execution_signal_category(evidence),
+        "evidence_flags": evidence_flags(evidence),
+        "note_tail": notes[-5:],
+    }
+
+
+def normalize_execution_evidence(evidence: dict, status: str, failure_stage: str, failed_node: str | None, runtime: dict) -> dict:
+    if not evidence:
+        return {}
+    return {
+        "kind": evidence.get("kind"),
+        "signal_category": execution_signal_category(evidence),
+        "state_reached": state_reached_from_evidence(evidence, failure_stage),
+        "evidence_flags": evidence_flags(evidence),
+        "observed_deltas": evidence.get("observed_deltas", {}),
+        "raw": evidence,
+        "trace_summary": trace_summary(runtime, evidence, failure_stage, failed_node),
+        "proof_maturity": determine_proof_maturity(status, failure_stage, evidence),
+        "evidence_confidence": evidence_confidence(status, evidence, runtime.get("notes", []) or []),
+    }
+
+
+def mutation_recommendation(failure_stage: str, failed_node: str | None, step_index: int | None, evidence: dict) -> str:
+    base = suggested_refinement(failure_stage, failed_node, step_index)
+    state_reached = state_reached_from_evidence(evidence, failure_stage)
+    if state_reached != "unknown":
+        return f"{base} Preserve and deepen from reached state `{state_reached}`."
+    return base
+
+
 STAGE_DEPTH = {
     "unknown": 0,
     "setup": 1,
@@ -484,8 +645,11 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
     artifact_path = runtime.get("artifact_path") or test_file
     failure_stage, failed_step_index, failed_node = classify_failure_stage(proof, runtime, blockers)
 
-    execution_evidence = parse_execution_evidence(runtime.get("notes", []) or [])
+    raw_evidence = parse_execution_evidence(runtime.get("notes", []) or [])
+    execution_evidence = normalize_execution_evidence(raw_evidence, status, failure_stage, failed_node, runtime)
+    proof_maturity = determine_proof_maturity(status, failure_stage, raw_evidence)
     progress = progress_assessment(proof, status, failure_stage)
+    trace = trace_summary(runtime, raw_evidence, failure_stage, failed_node)
     verified = None
     submission = None
     rejected = None
@@ -498,7 +662,10 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
             "status": "verified",
             "artifact_path": artifact_path,
             "progress": progress,
+            "proof_maturity": proof_maturity,
+            "evidence_confidence": evidence_confidence(status, raw_evidence, runtime.get("notes", []) or []),
             "execution_evidence": execution_evidence,
+            "trace_summary": trace,
             "evidence": {
                 "test_file": test_file,
                 "proof_summary": proof.get("target_end_state", ""),
@@ -511,10 +678,13 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
             "affected_invariants": proof.get("affected_invariants", []),
             "reproduction_summary": f"Run {test_file} and confirm the recorded success assertions.",
             "progress": progress,
+            "proof_maturity": proof_maturity,
+            "evidence_confidence": evidence_confidence(status, raw_evidence, runtime.get("notes", []) or []),
             "execution_evidence": execution_evidence,
+            "trace_summary": trace,
         }
     elif status in {"rejected", "unverified"}:
-        recommended_refinement = suggested_refinement(failure_stage, failed_node, failed_step_index)
+        recommended_refinement = mutation_recommendation(failure_stage, failed_node, failed_step_index, raw_evidence)
         rejected = {
             "candidate_id": proof["candidate_id"],
             "status": status,
@@ -528,7 +698,10 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
             "recommended_refinement": recommended_refinement,
             "candidate_variant": proof.get("proof_plan_state", {}).get("variant", "primary"),
             "progress": progress,
+            "proof_maturity": proof_maturity,
+            "evidence_confidence": evidence_confidence(status, raw_evidence, runtime.get("notes", []) or []),
             "execution_evidence": execution_evidence,
+            "trace_summary": trace,
         }
 
     return verified, rejected, submission
