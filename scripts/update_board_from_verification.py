@@ -211,6 +211,16 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
             updated.setdefault("pressure_signals", []).append("observed-cross-chain-acceptance")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed cross-chain path into measurable unauthorized state impact")
+    elif evidence.get("kind") == "mev-observation":
+        updated.setdefault("observed_evidence", []).append(evidence)
+        if evidence.get("first_succeeded") or evidence.get("second_succeeded"):
+            updated.setdefault("state_transition_targets", []).append("observed-mev-ordering-path")
+            updated.setdefault("pressure_signals", []).append("observed-mev-path")
+        if evidence.get("ordering_observed"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed ordering-sensitive state delta")
+            updated.setdefault("pressure_signals", []).append("observed-ordering-delta")
+        else:
+            updated.setdefault("setup_requirements", []).append("convert observed ordering path into measurable extraction or user-loss impact")
 
     updated["setup_requirements"] = sorted(set(updated.get("setup_requirements", [])))
     updated["state_transition_targets"] = sorted(set(updated.get("state_transition_targets", [])))

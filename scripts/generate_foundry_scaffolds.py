@@ -532,7 +532,7 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
         ],
         "transaction_sequence": transaction_sequence,
         "proof_state": "contradiction-planned",
-        "real_execution_mode": "oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "cross-chain-observation" if is_cross_chain_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "liveness-observation" if is_liveness_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder",
+        "real_execution_mode": "oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "mev-observation" if is_mev_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "cross-chain-observation" if is_cross_chain_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "liveness-observation" if is_liveness_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder",
         "proof_plan_state": proof_plan_state(candidate, transaction_sequence, success_assertions),
         "project_files": {
             "test_file": str(test_file),
@@ -691,6 +691,27 @@ def is_liveness_candidate(manifest_entry: dict) -> bool:
         or "lifecycle and settlement timing" in fronts
         or ("inv-lifecycle" in invariants and any(term in text for term in ("queue", "claim", "settle", "finalize", "unlock", "liveness", "grief")))
         or any(term in text for term in ("queue", "claim", "settle", "finalize", "unlock", "pending", "stuck", "liveness", "grief"))
+    )
+
+
+def is_mev_candidate(manifest_entry: dict) -> bool:
+    fronts = set(manifest_entry.get("fronts", []))
+    invariants = set(manifest_entry.get("affected_invariants", []))
+    text = " ".join(
+        manifest_entry.get("fronts", [])
+        + manifest_entry.get("affected_invariants", [])
+        + [
+            manifest_entry.get("target_end_state", ""),
+            manifest_entry.get("exploit_hypothesis", ""),
+            manifest_entry.get("attacker_objective", ""),
+            " ".join(manifest_entry.get("target_contracts", [])),
+        ]
+    ).lower()
+    return (
+        "mev and ordering" in fronts
+        or ("inv-lifecycle" in invariants and any(term in text for term in ("ordering", "mempool", "keeper", "race", "sandwich", "slippage")))
+        or ("inv-accounting" in invariants and any(term in text for term in ("ordering", "mempool", "quote", "price impact", "sandwich")))
+        or any(term in text for term in ("mev", "ordering", "mempool", "keeper", "sandwich", "front-run", "back-run", "reorder"))
     )
 
 
@@ -982,6 +1003,95 @@ struct LivenessSnapshot {
 '''
 
 
+def render_mev_helpers(manifest_entry: dict) -> str:
+    if not is_mev_candidate(manifest_entry):
+        return ""
+    return '''
+error ApexMevObservation(
+    uint256 readSucceeded,
+    uint256 signalBefore,
+    uint256 signalMid,
+    uint256 signalAfter,
+    uint256 alternateAfter,
+    uint256 firstAttempted,
+    uint256 firstSucceeded,
+    uint256 secondAttempted,
+    uint256 secondSucceeded,
+    uint256 orderingObserved
+);
+
+struct MevSnapshot {
+    bool readSucceeded;
+    uint256 signal;
+}
+
+    function _readMevUint(address target, bytes4 selector) internal view returns (bool, uint256) {
+        (bool ok, bytes memory data) = target.staticcall(abi.encodeWithSelector(selector));
+        if (!ok || data.length < 32) {
+            return (false, 0);
+        }
+        return (true, abi.decode(data, (uint256)));
+    }
+
+    function _snapshotMev(address target) internal view returns (MevSnapshot memory snapshot) {
+        snapshot.readSucceeded = false;
+        (snapshot.readSucceeded, snapshot.signal) = _readMevUint(target, bytes4(keccak256("quote()")));
+        if (snapshot.readSucceeded) {
+            return snapshot;
+        }
+        (snapshot.readSucceeded, snapshot.signal) = _readMevUint(target, bytes4(keccak256("getQuote()")));
+        if (snapshot.readSucceeded) {
+            return snapshot;
+        }
+        (snapshot.readSucceeded, snapshot.signal) = _readMevUint(target, bytes4(keccak256("price()")));
+        if (snapshot.readSucceeded) {
+            return snapshot;
+        }
+        (snapshot.readSucceeded, snapshot.signal) = _readMevUint(target, bytes4(keccak256("currentPrice()")));
+        if (snapshot.readSucceeded) {
+            return snapshot;
+        }
+        (snapshot.readSucceeded, snapshot.signal) = _readMevUint(target, bytes4(keccak256("state()")));
+        if (snapshot.readSucceeded) {
+            return snapshot;
+        }
+        (snapshot.readSucceeded, snapshot.signal) = _readMevUint(target, bytes4(keccak256("counter()")));
+    }
+
+    function _exerciseFirstMevPath(address target) internal returns (bool attempted, bool succeeded) {
+        attempted = true;
+        (bool ok,) = target.call(abi.encodeWithSignature("arm()"));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("queue(uint256)", 1));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("deposit(uint256)", 1));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("swap(uint256)", 1));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("updatePrice(uint256)", 101));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("poke()"));
+        if (ok) return (true, true);
+        return (true, false);
+    }
+
+    function _exerciseSecondMevPath(address target) internal returns (bool attempted, bool succeeded) {
+        attempted = true;
+        (bool ok,) = target.call(abi.encodeWithSignature("trigger()"));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("settle()"));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("execute()"));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("claim()"));
+        if (ok) return (true, true);
+        (ok,) = target.call(abi.encodeWithSignature("finalize()"));
+        if (ok) return (true, true);
+        return (true, false);
+    }
+'''
+
+
 def render_cross_chain_helpers(manifest_entry: dict) -> str:
     if not is_cross_chain_candidate(manifest_entry):
         return ""
@@ -1049,12 +1159,13 @@ def render_sequence_functions(manifest_entry: dict) -> str:
     functions = []
     accounting_candidate = is_accounting_candidate(manifest_entry)
     oracle_candidate = is_oracle_candidate(manifest_entry)
+    mev_candidate = is_mev_candidate(manifest_entry)
     token_candidate = is_token_candidate(manifest_entry)
     liveness_candidate = is_liveness_candidate(manifest_entry)
     cross_chain_candidate = is_cross_chain_candidate(manifest_entry)
     for index, step in enumerate(steps, start=1):
         fn_name = f"_step{index}"
-        if (accounting_candidate or oracle_candidate or token_candidate or liveness_candidate or cross_chain_candidate) and index == 1:
+        if (accounting_candidate or oracle_candidate or mev_candidate or token_candidate or liveness_candidate or cross_chain_candidate) and index == 1:
             functions.append(
                 f'''    function {fn_name}() internal {{
         if (primaryTarget == address(0)) {{
@@ -1064,7 +1175,7 @@ def render_sequence_functions(manifest_entry: dict) -> str:
     }}'''
             )
             continue
-        if accounting_candidate or oracle_candidate or token_candidate or liveness_candidate or cross_chain_candidate:
+        if accounting_candidate or oracle_candidate or mev_candidate or token_candidate or liveness_candidate or cross_chain_candidate:
             functions.append(
                 f'''    function {fn_name}() internal {{
         // {escape_solidity_string(step)}
@@ -1185,6 +1296,72 @@ def render_liveness_execution() -> str:
         );'''
 
 
+def render_mev_execution(manifest_entry: dict) -> str:
+    resolved = manifest_entry.get("resolved_target_contracts", [])
+    deployable = next((c for c in resolved if c.get("resolved") and c.get("deployable")), None)
+    if deployable:
+        contract_name = deployable["name"]
+        return f'''        if (primaryTarget == address(0)) {{
+            revert AssertionFailed("mev harness requires a bound primary target");
+        }}
+
+        MevSnapshot memory beforeState = _snapshotMev(primaryTarget);
+        if (!beforeState.readSucceeded) {{
+            revert AssertionFailed("mev harness could not read an ordering-sensitive signal");
+        }}
+
+        (bool firstAttempted, bool firstSucceeded) = _exerciseFirstMevPath(primaryTarget);
+        MevSnapshot memory midState = _snapshotMev(primaryTarget);
+        (bool secondAttempted, bool secondSucceeded) = _exerciseSecondMevPath(primaryTarget);
+        MevSnapshot memory afterState = _snapshotMev(primaryTarget);
+
+        {contract_name} shadowTarget = new {contract_name}();
+        _exerciseSecondMevPath(address(shadowTarget));
+        _exerciseFirstMevPath(address(shadowTarget));
+        MevSnapshot memory alternateState = _snapshotMev(address(shadowTarget));
+        bool orderingObserved = afterState.readSucceeded && alternateState.readSucceeded && afterState.signal != alternateState.signal;
+
+        revert ApexMevObservation(
+            beforeState.readSucceeded ? 1 : 0,
+            beforeState.signal,
+            midState.signal,
+            afterState.signal,
+            alternateState.signal,
+            firstAttempted ? 1 : 0,
+            firstSucceeded ? 1 : 0,
+            secondAttempted ? 1 : 0,
+            secondSucceeded ? 1 : 0,
+            orderingObserved ? 1 : 0
+        );'''
+    return '''        if (primaryTarget == address(0)) {
+            revert AssertionFailed("mev harness requires a bound primary target");
+        }
+
+        MevSnapshot memory beforeState = _snapshotMev(primaryTarget);
+        if (!beforeState.readSucceeded) {
+            revert AssertionFailed("mev harness could not read an ordering-sensitive signal");
+        }
+
+        (bool firstAttempted, bool firstSucceeded) = _exerciseFirstMevPath(primaryTarget);
+        MevSnapshot memory midState = _snapshotMev(primaryTarget);
+        (bool secondAttempted, bool secondSucceeded) = _exerciseSecondMevPath(primaryTarget);
+        MevSnapshot memory afterState = _snapshotMev(primaryTarget);
+        bool orderingObserved = firstSucceeded && secondSucceeded && beforeState.signal != midState.signal && midState.signal != afterState.signal;
+
+        revert ApexMevObservation(
+            beforeState.readSucceeded ? 1 : 0,
+            beforeState.signal,
+            midState.signal,
+            afterState.signal,
+            afterState.signal,
+            firstAttempted ? 1 : 0,
+            firstSucceeded ? 1 : 0,
+            secondAttempted ? 1 : 0,
+            secondSucceeded ? 1 : 0,
+            orderingObserved ? 1 : 0
+        );'''
+
+
 def render_cross_chain_execution() -> str:
     return '''        if (primaryTarget == address(0)) {
             revert AssertionFailed("cross-chain harness requires a bound primary target");
@@ -1226,6 +1403,7 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     import_block = f"{imports}\n\n" if imports else ""
     accounting_candidate = is_accounting_candidate(manifest_entry)
     oracle_candidate = is_oracle_candidate(manifest_entry)
+    mev_candidate = is_mev_candidate(manifest_entry)
     token_candidate = is_token_candidate(manifest_entry)
     liveness_candidate = is_liveness_candidate(manifest_entry)
     cross_chain_candidate = is_cross_chain_candidate(manifest_entry)
@@ -1248,6 +1426,8 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     ])
     if oracle_candidate:
         execution_block = render_oracle_execution()
+    elif mev_candidate:
+        execution_block = render_mev_execution(manifest_entry)
     elif cross_chain_candidate:
         execution_block = render_cross_chain_execution()
     elif token_candidate:
@@ -1260,6 +1440,7 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
         execution_block = sequence_invocations + "\n\n        // Success assertions to replace placeholder logic:\n" + assertion_lines + "\n\n        // Falsification conditions to keep in mind while hardening:\n" + falsification_lines + "\n        revert AssertionFailed(\"assertion placeholder: implement protocol end-state checks\");"
     accounting_helpers = render_accounting_helpers(manifest_entry)
     oracle_helpers = render_oracle_helpers(manifest_entry)
+    mev_helpers = render_mev_helpers(manifest_entry)
     token_helpers = render_token_helpers(manifest_entry)
     liveness_helpers = render_liveness_helpers(manifest_entry)
     cross_chain_helpers = render_cross_chain_helpers(manifest_entry)
@@ -1272,7 +1453,7 @@ contract {contract_name} {{
     string internal constant CANDIDATE_ID = "{candidate_id}";
     string internal constant TARGET_END_STATE = "{target_end_state}";
 
-{accounting_helpers}{oracle_helpers}{token_helpers}{liveness_helpers}{cross_chain_helpers}
+{accounting_helpers}{oracle_helpers}{mev_helpers}{token_helpers}{liveness_helpers}{cross_chain_helpers}
 {render_declarations(manifest_entry.get("resolved_target_contracts", []))}
 
     function setUp() public {{

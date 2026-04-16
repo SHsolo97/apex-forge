@@ -27,6 +27,7 @@ ORACLE_OBSERVATION_RE = re.compile(r"ApexOracleObservation\(([^)]*)\)")
 TOKEN_OBSERVATION_RE = re.compile(r"ApexTokenObservation\(([^)]*)\)")
 LIVENESS_OBSERVATION_RE = re.compile(r"ApexLivenessObservation\(([^)]*)\)")
 CROSS_CHAIN_OBSERVATION_RE = re.compile(r"ApexCrossChainObservation\(([^)]*)\)")
+MEV_OBSERVATION_RE = re.compile(r"ApexMevObservation\(([^)]*)\)")
 
 
 def parse_execution_evidence(notes: list[str]) -> dict:
@@ -120,25 +121,50 @@ def parse_execution_evidence(notes: list[str]) -> dict:
             }
             return evidence
     match = CROSS_CHAIN_OBSERVATION_RE.search(joined)
+    if match:
+        try:
+            values = [int(part.strip()) for part in match.group(1).split(",")]
+        except ValueError:
+            values = []
+        if len(values) == 6:
+            evidence = {
+                "kind": "cross-chain-observation",
+                "counter_before": values[0],
+                "counter_after": values[1],
+                "action_attempted": bool(values[2]),
+                "action_succeeded": bool(values[3]),
+                "delta_observed": bool(values[4]),
+                "replay_observed": bool(values[5]),
+            }
+            evidence["observed_deltas"] = {
+                "counter": evidence["counter_after"] - evidence["counter_before"],
+            }
+            return evidence
+    match = MEV_OBSERVATION_RE.search(joined)
     if not match:
         return {}
     try:
         values = [int(part.strip()) for part in match.group(1).split(",")]
     except ValueError:
         return {}
-    if len(values) != 6:
+    if len(values) != 10:
         return {}
     evidence = {
-        "kind": "cross-chain-observation",
-        "counter_before": values[0],
-        "counter_after": values[1],
-        "action_attempted": bool(values[2]),
-        "action_succeeded": bool(values[3]),
-        "delta_observed": bool(values[4]),
-        "replay_observed": bool(values[5]),
+        "kind": "mev-observation",
+        "read_succeeded": bool(values[0]),
+        "signal_before": values[1],
+        "signal_mid": values[2],
+        "signal_after": values[3],
+        "alternate_after": values[4],
+        "first_attempted": bool(values[5]),
+        "first_succeeded": bool(values[6]),
+        "second_attempted": bool(values[7]),
+        "second_succeeded": bool(values[8]),
+        "ordering_observed": bool(values[9]),
     }
     evidence["observed_deltas"] = {
-        "counter": evidence["counter_after"] - evidence["counter_before"],
+        "primary_path": evidence["signal_after"] - evidence["signal_before"],
+        "alternate_path": evidence["alternate_after"] - evidence["signal_before"],
     }
     return evidence
 
@@ -215,6 +241,10 @@ def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> st
     if evidence.get("kind") == "cross-chain-observation" and (evidence.get("replay_observed") or evidence.get("delta_observed")):
         return "authority"
     if evidence.get("kind") == "cross-chain-observation" and evidence.get("action_succeeded"):
+        return "execution"
+    if evidence.get("kind") == "mev-observation" and evidence.get("ordering_observed"):
+        return "sequencing"
+    if evidence.get("kind") == "mev-observation" and (evidence.get("first_succeeded") or evidence.get("second_succeeded")):
         return "execution"
     text = " ".join(
         [
@@ -350,6 +380,14 @@ def classify_failure_stage(proof: dict, runtime: dict, blockers: list[str]) -> t
         if evidence.get("action_succeeded"):
             return "transition", None, "cross-chain-message-path"
         return "sequence", 1, "cross-chain-call-path"
+    if evidence.get("kind") == "mev-observation":
+        if not evidence.get("read_succeeded"):
+            return "setup", None, "mev-read-path"
+        if evidence.get("ordering_observed"):
+            return "assertion", None, "observed-ordering-delta"
+        if evidence.get("first_succeeded") or evidence.get("second_succeeded"):
+            return "transition", None, "mev-sequence-path"
+        return "sequence", 1, "mev-call-path"
     joined = " ".join(notes + blockers).lower()
     sequence = sequence_nodes(proof)
     assertions = assertion_nodes(proof)
