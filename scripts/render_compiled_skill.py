@@ -156,6 +156,29 @@ def compact_values(values: list[str], *, limit: int = 4) -> list[str]:
     return sorted(set(item for item in values if item))[:limit]
 
 
+def goal_signals(*texts: str | None) -> list[str]:
+    combined = " ".join(text.lower() for text in texts if text)
+    signals: list[str] = []
+    for needle, label in (
+        ("extraction", "extraction"),
+        ("user-loss", "user-loss"),
+        ("liquidation", "liquidation"),
+        ("pricing", "pricing"),
+        ("accounting", "accounting-impact"),
+        ("solvency", "solvency-impact"),
+        ("control impact", "control-impact"),
+        ("control", "control-impact"),
+        ("asset movement", "asset-movement"),
+        ("griefing", "griefing-impact"),
+        ("denial", "denial-impact"),
+        ("stuck-state", "stuck-state"),
+        ("replay", "replay-acceptance"),
+    ):
+        if needle in combined:
+            signals.append(label)
+    return compact_values(signals, limit=6)
+
+
 def render_subagent_profiles_reference(profiles: list[dict]) -> str:
     return json.dumps({"subagents": profiles}, indent=2, sort_keys=True) + "\n"
 
@@ -270,6 +293,7 @@ def designated_subagent(packet: dict, profiles: list[dict]) -> dict:
     evidence_kind = packet.get("evidence_kind")
     evidence_confidence = packet.get("evidence_confidence")
     state_reached = packet.get("state_reached")
+    goal_classes = set(packet.get("goal_classes", []))
 
     if lane_posture == "clear-blockers-first" and failure_mode in {"setup", "authority"}:
         return profile_index.get("terrain-structural-explorer", profile_index.get("proof-repair-worker", next(iter(profile_index.values()))))
@@ -277,12 +301,15 @@ def designated_subagent(packet: dict, profiles: list[dict]) -> dict:
         any(front in {"oracle and pricing", "mev and ordering", "hostile token semantics", "cross-chain messaging"} for front in fronts)
         and any(level in {"assertion-grounded", "verified", "exploit-signal-observed"} for level in lane_maturity)
         and "domain-specialist-worker" in available_ids
+        and goal_classes.intersection({"extraction", "user-loss", "liquidation", "control-impact", "replay-acceptance"})
     ):
         return profile_index["domain-specialist-worker"]
-    if evidence_kind in {"oracle-observation", "mev-observation"} or failure_mode in {"economics"}:
+    if evidence_kind in {"oracle-observation", "mev-observation"} or failure_mode in {"economics"} or goal_classes.intersection({"extraction", "liquidation", "pricing", "solvency-impact"}):
         return profile_index.get("economic-feasibility-scanner", profile_index.get("proof-repair-worker", next(iter(profile_index.values()))))
-    if evidence_confidence == "high" and state_reached and state_reached.endswith("observed"):
+    if evidence_confidence == "high" and state_reached and state_reached.endswith("observed") and goal_classes.intersection({"user-loss", "control-impact", "asset-movement", "griefing-impact", "denial-impact"}):
         return profile_index.get("proof-repair-worker", next(iter(profile_index.values())))
+    if evidence_confidence == "high" and state_reached and state_reached.endswith("observed"):
+        return profile_index.get("contradiction-pressure-hunter", next(iter(profile_index.values())))
     if failure_stage in {"setup", "environment"} or failure_mode in {"setup", "authority"}:
         return profile_index.get("terrain-structural-explorer", profile_index.get("proof-repair-worker", next(iter(profile_index.values()))))
     if packet.get("progress_classification") in {"lateral", "regressed"} or failure_stage in {"trigger", "transition", "assertion"}:
@@ -321,14 +348,34 @@ def candidate_file_refs(summary: dict, manifest_entry: dict, verification_item: 
 
 
 def finish_line(packet: dict) -> str:
+    sibling_goal = packet.get("sibling_goal")
+    sibling_objective = packet.get("sibling_objective")
+    contradiction_classes = ", ".join(packet.get("contradiction_classes", [])[:2])
+    goal_classes = packet.get("goal_classes", []) or []
+    goal_phrase = sibling_goal or sibling_objective
     if packet.get("failure_stage") == "setup":
+        if goal_phrase:
+            return f"Produce a runnable proof branch that clears setup blockers and reaches the first real exploit step toward this branch goal: {goal_phrase}"
         return "Produce a runnable proof branch that reaches the first non-setup exploit step under the current variant."
     if packet.get("failure_stage") in {"trigger", "sequence", "transition"}:
+        if goal_phrase:
+            return f"Produce a runnable proof branch that reaches a deeper exploit node and starts converting the current contradiction into this end-state: {goal_phrase}"
         return "Produce a runnable proof branch that reaches a deeper exploit node than the current failed branch."
     if packet.get("failure_stage") == "assertion":
+        if goal_phrase:
+            return f"Produce a runnable proof branch that preserves the exploit path and proves the branch-specific end-state with a concrete assertion: {goal_phrase}"
         return "Produce a runnable proof branch that preserves the exploit path and demonstrates the targeted invariant break with a concrete assertion."
     if packet.get("status") == "unverified":
+        if goal_phrase:
+            return f"Convert the planned branch into a runnable proof that reaches at least one observed exploit-state transition on the way to: {goal_phrase}"
         return "Convert the planned branch into a runnable proof with at least one observed exploit-state transition."
+    if contradiction_classes or goal_classes:
+        tail = []
+        if contradiction_classes:
+            tail.append(f"contradiction class {contradiction_classes}")
+        if goal_classes:
+            tail.append(f"goal classes {', '.join(goal_classes[:3])}")
+        return "Deepen the current branch into a runnable proof or fail fast with a sharper blocker that narrows the next branch mutation around " + " and ".join(tail) + "."
     return "Deepen the current branch into a runnable proof or fail fast with a sharper blocker that narrows the next branch mutation."
 
 
@@ -346,6 +393,7 @@ def bounded_task_prompt(packet: dict, designated: dict) -> str:
     sibling_goal = packet.get("sibling_goal") or "none recorded"
     sibling_objective = packet.get("sibling_objective") or "none recorded"
     sibling_hypothesis = packet.get("sibling_hypothesis") or "none recorded"
+    goal_classes = ", ".join(packet.get("goal_classes", []) or ["none recorded"])
     return "\n".join(
         [
             f"You are the `{designated['id']}` subagent.",
@@ -366,6 +414,7 @@ def bounded_task_prompt(packet: dict, designated: dict) -> str:
             f"Sibling goal: {sibling_goal}.",
             f"Sibling objective: {sibling_objective}.",
             f"Sibling hypothesis: {sibling_hypothesis}.",
+            f"Goal classes: {goal_classes}.",
             "Read these files first:",
             files,
             "You may edit only these files unless a directly adjacent fix is required:",
@@ -414,6 +463,7 @@ def derive_proof_escalation(summary: dict, strategic_state: dict, profiles: list
             proof_contradiction_class(item) or ""
             for item in candidate.get("supporting_contradictions", [])
         ])
+        goal_classes = goal_signals(candidate.get("target_end_state"), candidate.get("attacker_objective"), candidate.get("exploit_hypothesis"))
         packet = {
             "candidate_id": candidate_id,
             "candidate_variant": lineage.get("variant", candidate.get("proof_plan_state", {}).get("current_variant", "primary")),
@@ -438,6 +488,7 @@ def derive_proof_escalation(summary: dict, strategic_state: dict, profiles: list
             "sibling_goal": candidate.get("target_end_state"),
             "sibling_objective": candidate.get("attacker_objective"),
             "sibling_hypothesis": candidate.get("exploit_hypothesis"),
+            "goal_classes": goal_classes,
             "lane_front": lane_front,
             "lane_posture": lane_bias.get("posture"),
             "lane_rationale": lane_bias.get("rationale", []),
