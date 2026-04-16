@@ -144,6 +144,10 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
     contract_pressure = len(candidate.get("target_contracts", []))
     end_state_pressure = end_state_score(candidate, primitive_front_map)
     economic_bonus, economic_reasoning = economic_pressure(candidate)
+    lineage = candidate.get("candidate_lineage", {}) or {}
+    variant = lineage.get("variant", "primary")
+    variant_bonus = 4 if variant != "primary" else 0
+    branch_depth = len(lineage.get("lineage", []))
 
     score = 100
     score -= front_priority * 10
@@ -155,6 +159,8 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
     score += min(signal_pressure, 4) * 2
     score += min(terrain_context_pressure, 3)
     score += economic_bonus
+    score += variant_bonus
+    score += min(branch_depth, 3)
     score -= blocker_penalty * 4
     score -= prereq_penalty * 2
 
@@ -167,6 +173,9 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
         "invariant_pressure": invariant_pressure,
         "contract_pressure": contract_pressure,
         "signal_pressure": signal_pressure,
+        "variant": variant,
+        "variant_bonus": variant_bonus,
+        "branch_depth": branch_depth,
         "fronts": sorted(set(front_names)),
         "economic": economic_reasoning,
     }

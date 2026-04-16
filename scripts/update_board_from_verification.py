@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 from pathlib import Path
 
@@ -92,59 +93,105 @@ def failure_history_entry(rejection: dict) -> dict:
     }
 
 
-def mutate_candidate(candidate: dict, rejection: dict) -> None:
-    failure_entry = failure_history_entry(rejection)
-    candidate.setdefault("attempt_history", []).append(failure_entry)
-    blockers = rejection.get("blocking_gaps", candidate.get("open_blockers", []))
-    candidate["open_blockers"] = sorted(set(blockers))
-    candidate["resolved_blockers"] = sorted(set(candidate.get("resolved_blockers", [])) - set(candidate["open_blockers"]))
-    candidate["blocker_assumptions"] = list(candidate["open_blockers"])
-
-    stage = rejection.get("failure_stage") or "unknown"
-    variant = VARIANT_BY_STAGE.get(stage, "general-deepening")
-    lineage = dict(candidate.get("candidate_lineage", {}))
-    lineage.setdefault("root_candidate", candidate.get("id"))
+def mutated_lineage(candidate: dict, rejection: dict, variant: str) -> dict:
+    lineage = copy.deepcopy(candidate.get("candidate_lineage", {}))
+    lineage.setdefault("root_candidate", lineage.get("root_candidate") or candidate.get("id"))
     lineage.setdefault("lineage", []).append({
+        "from_candidate": candidate.get("id"),
         "from_variant": rejection.get("candidate_variant", lineage.get("variant", "primary")),
         "to_variant": variant,
-        "failure_stage": stage,
+        "failure_stage": rejection.get("failure_stage") or "unknown",
         "failed_node": rejection.get("failed_node"),
     })
     lineage["variant"] = variant
-    lineage.setdefault("parent_candidate", candidate.get("id"))
-    candidate["candidate_lineage"] = lineage
+    lineage["parent_candidate"] = candidate.get("id")
+    return lineage
 
-    proof_plan = dict(candidate.get("proof_plan_state", {}))
+
+def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_mode: bool) -> dict:
+    updated = copy.deepcopy(candidate)
+    failure_entry = failure_history_entry(rejection)
+    updated.setdefault("attempt_history", []).append(failure_entry)
+    blockers = rejection.get("blocking_gaps", updated.get("open_blockers", []))
+    updated["open_blockers"] = sorted(set(blockers))
+    updated["resolved_blockers"] = sorted(set(updated.get("resolved_blockers", [])) - set(updated["open_blockers"]))
+    updated["blocker_assumptions"] = list(updated["open_blockers"])
+    updated["candidate_lineage"] = mutated_lineage(updated, rejection, variant)
+
+    proof_plan = copy.deepcopy(updated.get("proof_plan_state", {}))
     proof_plan["variant"] = variant
-    proof_plan["last_failure_stage"] = stage
+    proof_plan["last_failure_stage"] = rejection.get("failure_stage") or "unknown"
     proof_plan["last_failed_node"] = rejection.get("failed_node")
     proof_plan.setdefault("failure_history", []).append(failure_entry)
     if rejection.get("failed_node"):
         proof_plan["blocked_nodes"] = sorted(set(proof_plan.get("blocked_nodes", []) + [rejection["failed_node"]]))
     if rejection.get("failed_step_index") is not None:
         proof_plan["last_failed_step_index"] = rejection["failed_step_index"]
-    candidate["proof_plan_state"] = proof_plan
+    updated["proof_plan_state"] = proof_plan
 
     refinement = rejection.get("recommended_refinement")
     if refinement:
-        candidate.setdefault("setup_requirements", []).append(refinement)
-        candidate.setdefault("falsification_conditions", []).append(f"Falsify if refinement fails again: {refinement}")
+        updated.setdefault("setup_requirements", []).append(refinement)
+        updated.setdefault("falsification_conditions", []).append(f"Falsify if refinement fails again: {refinement}")
 
+    stage = rejection.get("failure_stage") or "unknown"
     if stage == "setup":
-        candidate.setdefault("setup_requirements", []).append("Deepen environment and fixture reconstruction before retrying.")
+        updated.setdefault("setup_requirements", []).append("Deepen environment and fixture reconstruction before retrying.")
     elif stage == "sequence":
-        candidate.setdefault("state_transition_targets", []).append("sequence-reconstruction")
+        updated.setdefault("state_transition_targets", []).append("sequence-reconstruction")
     elif stage == "trigger":
-        candidate.setdefault("state_transition_targets", []).append("trigger-boundary-bypass")
+        updated.setdefault("state_transition_targets", []).append("trigger-boundary-bypass")
     elif stage == "transition":
-        candidate.setdefault("state_transition_targets", []).append("transition-feasibility-check")
+        updated.setdefault("state_transition_targets", []).append("transition-feasibility-check")
     elif stage == "assertion":
-        candidate.setdefault("assertion_targets", []).append("tighten end-state assertion around the reached state")
+        updated.setdefault("assertion_targets", []).append("tighten end-state assertion around the reached state")
 
-    candidate["setup_requirements"] = sorted(set(candidate.get("setup_requirements", [])))
-    candidate["state_transition_targets"] = sorted(set(candidate.get("state_transition_targets", [])))
-    candidate["assertion_targets"] = sorted(set(candidate.get("assertion_targets", [])))
-    candidate["falsification_conditions"] = sorted(set(candidate.get("falsification_conditions", [])))
+    updated["setup_requirements"] = sorted(set(updated.get("setup_requirements", [])))
+    updated["state_transition_targets"] = sorted(set(updated.get("state_transition_targets", [])))
+    updated["assertion_targets"] = sorted(set(updated.get("assertion_targets", [])))
+    updated["falsification_conditions"] = sorted(set(updated.get("falsification_conditions", [])))
+    updated["pressure_signals"] = sorted(set(updated.get("pressure_signals", [])))
+    if branch_mode:
+        updated["maturity"] = "plausible"
+        updated["pressure_signals"] = sorted(set(updated.get("pressure_signals", []) + [f"variant-{variant}", "refined-branch"]))
+    return updated
+
+
+def next_branch_id(candidate: dict, variant: str, existing_ids: set[str]) -> str:
+    base = f"{candidate['id']}--{variant}"
+    if base not in existing_ids:
+        return base
+    index = 2
+    while f"{base}-{index}" in existing_ids:
+        index += 1
+    return f"{base}-{index}"
+
+
+def branch_candidate(candidate: dict, rejection: dict, existing_ids: set[str]) -> dict:
+    variant = VARIANT_BY_STAGE.get(rejection.get("failure_stage") or "unknown", "general-deepening")
+    child = apply_refinement(candidate, rejection, variant=variant, branch_mode=True)
+    child_id = next_branch_id(candidate, variant, existing_ids)
+    child["id"] = child_id
+    child["title"] = f"{candidate.get('title', child_id)} [{variant}]"
+    child["candidate_lineage"]["branch_parent"] = candidate.get("id")
+    child["candidate_lineage"]["branch_variant"] = variant
+    return child
+
+
+def build_proof_target(candidate: dict) -> dict:
+    proof_plan = candidate.get("proof_plan_state", {}) or {}
+    return {
+        "candidate_id": candidate["id"],
+        "scaffold_status": "pending",
+        "environment_setup": sorted(set(["Foundry harness", "State preconditions captured from target workspace"] + candidate.get("setup_requirements", []))),
+        "success_assertions": sorted(set([candidate.get("target_end_state", "")] + candidate.get("assertion_targets", []))),
+        "blocking_gaps": candidate.get("open_blockers") or candidate.get("blocker_assumptions", []),
+        "plan_nodes": proof_plan.get("plan_nodes", []),
+        "sequence_nodes": proof_plan.get("sequence_nodes", []),
+        "assertion_nodes": proof_plan.get("assertion_nodes", []),
+        "failure_history": candidate.get("attempt_history", []),
+        "current_variant": candidate.get("candidate_lineage", {}).get("variant", "primary"),
+    }
 
 
 def merge_board(board: dict, verification: dict) -> dict:
@@ -157,6 +204,11 @@ def merge_board(board: dict, verification: dict) -> dict:
 
     rejected_map = {item["candidate_id"]: item for item in rejected}
     verified_ids = {item["candidate_id"] for item in verified}
+    candidate_index = {candidate["id"]: candidate for candidate in board.get("chain_candidates", [])}
+    proof_queue_index = {target["candidate_id"]: target for target in board.get("proof_queue", [])}
+    existing_candidate_ids = set(candidate_index)
+    new_candidates = []
+    new_proof_targets = []
 
     for candidate in board.get("chain_candidates", []):
         if candidate["id"] in verified_ids:
@@ -167,15 +219,29 @@ def merge_board(board: dict, verification: dict) -> dict:
             candidate["resolved_blockers"] = sorted(set(candidate.get("resolved_blockers", []) + ["proof-verified"]))
         elif candidate["id"] in rejected_map:
             rejection = rejected_map[candidate["id"]]
+            failure_entry = failure_history_entry(rejection)
+            candidate.setdefault("attempt_history", []).append(failure_entry)
             candidate["maturity"] = "blocked" if rejection.get("status") == "rejected" else "plausible"
+            candidate["open_blockers"] = sorted(set(rejection.get("blocking_gaps", candidate.get("open_blockers", []))))
+            candidate["blocker_assumptions"] = list(candidate["open_blockers"])
             candidate["pressure_signals"] = sorted(
                 set(
                     candidate.get("pressure_signals", [])
                     + [f"verification-{rejection.get('status', 'unverified')}"]
                     + [FAILURE_MODE_SIGNAL.get(rejection.get("failure_mode", "general"), FAILURE_MODE_SIGNAL["general"])]
+                    + ["branch-created"]
                 )
             )
-            mutate_candidate(candidate, rejection)
+            parent_variant = candidate.get("candidate_lineage", {}).get("variant", "primary")
+            candidate.setdefault("candidate_lineage", {}).setdefault("archived_variants", []).append({
+                "variant": parent_variant,
+                "status": rejection.get("status", "rejected"),
+                "failed_node": rejection.get("failed_node"),
+            })
+            child = branch_candidate(candidate, rejection, existing_candidate_ids)
+            existing_candidate_ids.add(child["id"])
+            new_candidates.append(child)
+            new_proof_targets.append(build_proof_target(child))
 
     for proof_target in board.get("proof_queue", []):
         candidate_id = proof_target["candidate_id"]
@@ -190,13 +256,18 @@ def merge_board(board: dict, verification: dict) -> dict:
             proof_target["scaffold_status"] = rejection.get("status", "rejected")
             proof_target["blocking_gaps"] = sorted(set(rejection.get("blocking_gaps", proof_target.get("blocking_gaps", []))))
             proof_target.setdefault("failure_history", []).append(failure_entry)
-            proof_target["current_variant"] = VARIANT_BY_STAGE.get(rejection.get("failure_stage") or "unknown", "general-deepening")
+            proof_target["current_variant"] = proof_target.get("current_variant", rejection.get("candidate_variant", "primary"))
             if rejection.get("failed_node"):
                 stage = rejection.get("failure_stage") or "unknown"
                 if stage == "assertion":
                     proof_target["assertion_nodes"] = sorted(set(proof_target.get("assertion_nodes", []) + [rejection["failed_node"]]))
                 else:
                     proof_target["sequence_nodes"] = sorted(set(proof_target.get("sequence_nodes", []) + [rejection["failed_node"]]))
+
+    board.setdefault("chain_candidates", []).extend(new_candidates)
+    for target in new_proof_targets:
+        if target["candidate_id"] not in proof_queue_index:
+            board.setdefault("proof_queue", []).append(target)
 
     existing_ids = {item["id"] for item in board.get("contradictions", [])}
     for rejection in rejected:
