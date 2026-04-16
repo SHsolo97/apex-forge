@@ -34,6 +34,12 @@ def parse_args() -> argparse.Namespace:
         default=3,
         help="Maximum number of ranked candidates to scaffold. Defaults to 3.",
     )
+    parser.add_argument(
+        "--exclude-candidate",
+        action="append",
+        default=[],
+        help="Candidate id to exclude from scaffold generation. Can be supplied multiple times.",
+    )
     return parser.parse_args()
 
 
@@ -57,14 +63,18 @@ def camel_case(value: str) -> str:
     return pascal[:1].lower() + pascal[1:] if pascal else "candidate"
 
 
-def select_candidates(board: dict, rankings: dict, limit: int) -> list[dict]:
+def select_candidates(board: dict, rankings: dict, limit: int, excluded_ids: set[str]) -> list[dict]:
     candidate_map = {candidate["id"]: candidate for candidate in board.get("chain_candidates", [])}
     selected = []
     for ranked in rankings.get("ranked_candidates", []):
         candidate = candidate_map.get(ranked["candidate_id"])
         if not candidate:
             continue
+        if ranked["candidate_id"] in excluded_ids:
+            continue
         if candidate.get("execution_medium") != "foundry":
+            continue
+        if candidate.get("maturity") == "verified":
             continue
         selected.append({"candidate": candidate, "ranking": ranked})
         if len(selected) >= limit:
@@ -428,7 +438,7 @@ def main() -> None:
 
     board = load_json(board_path)
     rankings = load_json(rankings_path)
-    selected = select_candidates(board, rankings, args.top)
+    selected = select_candidates(board, rankings, args.top, set(args.exclude_candidate))
     discovered = discover_contracts(workspace)
 
     tests_dir = output_dir / "test"
