@@ -102,6 +102,55 @@ def evidence_native_variant(rejection: dict) -> str:
     return VARIANT_BY_STAGE.get(rejection.get("failure_stage") or "unknown", "general-deepening")
 
 
+def sibling_variant_specs(rejection: dict) -> list[dict]:
+    evidence = rejection_evidence_bundle(rejection)
+    state_reached = evidence.get("state_reached")
+    failed_node = rejection.get("failed_node") or ""
+    if state_reached == "ordering-delta-observed" or failed_node == "observed-ordering-delta":
+        return [{
+            "variant": "ordering-extraction-deepening",
+            "setup_requirement": "Convert the observed ordering delta into a concrete extraction or user-loss path.",
+            "assertion_target": "Prove a concrete extraction or user-loss end-state from the observed ordering delta.",
+            "pressure_signal": "sibling-ordering-extraction",
+        }]
+    if state_reached == "cross-chain-acceptance-observed" or failed_node == "observed-cross-chain-message-acceptance":
+        return [{
+            "variant": "cross-chain-impact-deepening",
+            "setup_requirement": "Convert the observed cross-chain acceptance into measurable downstream asset or control impact.",
+            "assertion_target": "Prove downstream asset, accounting, or control impact from the observed cross-chain acceptance.",
+            "pressure_signal": "sibling-cross-chain-impact",
+        }]
+    if state_reached == "token-mismatch-observed" or failed_node == "observed-token-mismatch":
+        return [{
+            "variant": "token-accounting-impact-deepening",
+            "setup_requirement": "Convert the observed hostile-token mismatch into measurable accounting or solvency impact.",
+            "assertion_target": "Prove accounting or solvency impact from the observed hostile-token mismatch.",
+            "pressure_signal": "sibling-token-impact",
+        }]
+    if state_reached == "oracle-delta-observed" or failed_node == "observed-oracle-delta":
+        return [{
+            "variant": "oracle-impact-deepening",
+            "setup_requirement": "Convert the observed oracle delta into liquidation, pricing, or accounting impact.",
+            "assertion_target": "Prove liquidation, pricing, or accounting impact from the observed oracle delta.",
+            "pressure_signal": "sibling-oracle-impact",
+        }]
+    if state_reached == "accounting-delta-observed" or failed_node == "observed-accounting-delta":
+        return [{
+            "variant": "accounting-impact-deepening",
+            "setup_requirement": "Convert the observed accounting delta into a durable invariant break or extraction path.",
+            "assertion_target": "Prove invariant break or extraction impact from the observed accounting delta.",
+            "pressure_signal": "sibling-accounting-impact",
+        }]
+    if state_reached == "stuck-state-observed" or failed_node == "observed-stuck-state":
+        return [{
+            "variant": "liveness-impact-deepening",
+            "setup_requirement": "Convert the observed stuck-state into durable user-loss, denial, or griefing impact.",
+            "assertion_target": "Prove durable user-loss or griefing impact from the observed stuck-state.",
+            "pressure_signal": "sibling-liveness-impact",
+        }]
+    return []
+
+
 def contradiction_for_rejection(rejection: dict) -> tuple[str, str]:
     failure_mode = rejection.get("failure_mode", "general")
     candidate_id = rejection["candidate_id"]
@@ -378,6 +427,30 @@ def branch_candidate(candidate: dict, rejection: dict, existing_ids: set[str]) -
     return child
 
 
+def sibling_candidate(candidate: dict, rejection: dict, existing_ids: set[str], spec: dict) -> dict | None:
+    primary_variant = evidence_native_variant(rejection)
+    variant = spec.get("variant")
+    if not variant or variant == primary_variant:
+        return None
+    child = apply_refinement(candidate, rejection, variant=variant, branch_mode=True)
+    child_id = next_branch_id(candidate, variant, existing_ids)
+    child["id"] = child_id
+    child["title"] = f"{candidate.get('title', child_id)} [{variant}]"
+    child.setdefault("candidate_lineage", {})["branch_parent"] = candidate.get("id")
+    child["candidate_lineage"]["branch_variant"] = variant
+    child["candidate_lineage"]["sibling_focus"] = spec.get("pressure_signal")
+    if spec.get("setup_requirement"):
+        child.setdefault("setup_requirements", []).append(spec["setup_requirement"])
+    if spec.get("assertion_target"):
+        child.setdefault("assertion_targets", []).append(spec["assertion_target"])
+    if spec.get("pressure_signal"):
+        child.setdefault("pressure_signals", []).append(spec["pressure_signal"])
+    child["setup_requirements"] = sorted(set(child.get("setup_requirements", [])))
+    child["assertion_targets"] = sorted(set(child.get("assertion_targets", [])))
+    child["pressure_signals"] = sorted(set(child.get("pressure_signals", []) + [f"variant-{variant}", "sibling-branch"]))
+    return child
+
+
 def progress_classification(payload: dict) -> str:
     progress = payload.get("progress", {}) or {}
     return progress.get("classification", "lateral")
@@ -467,6 +540,14 @@ def merge_board(board: dict, verification: dict) -> dict:
             existing_candidate_ids.add(child["id"])
             new_candidates.append(child)
             new_proof_targets.append(build_proof_target(child))
+            for spec in sibling_variant_specs(rejection):
+                sibling = sibling_candidate(candidate, rejection, existing_candidate_ids, spec)
+                if not sibling:
+                    continue
+                sibling.setdefault("candidate_lineage", {})["progress_assessment"] = rejection.get("progress", {})
+                existing_candidate_ids.add(sibling["id"])
+                new_candidates.append(sibling)
+                new_proof_targets.append(build_proof_target(sibling))
 
     for proof_target in board.get("proof_queue", []):
         candidate_id = proof_target["candidate_id"]
