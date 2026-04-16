@@ -318,11 +318,18 @@ def variant_refinements(candidate: dict) -> list[str]:
     return unique([item for item in refinements if item])
 
 
+def sibling_focus(candidate: dict) -> str | None:
+    return ((candidate.get("candidate_lineage", {}) or {}).get("sibling_focus"))
+
+
 def build_setup_steps(candidate: dict, resolved_contracts: list[dict], family_view: dict) -> list[str]:
     steps = []
     variant = candidate_variant(candidate)
+    focus = sibling_focus(candidate)
     if variant == "setup-deepening":
         steps.append("Rebuild fixture and environment setup before retrying the exploit path.")
+    if focus:
+        steps.append(f"Shape setup around sibling focus `{focus}` instead of reusing the parent branch unchanged.")
     if not resolved_contracts:
         steps.append("Resolve target contracts from the workspace before writing a concrete harness.")
     for contract in resolved_contracts:
@@ -401,9 +408,12 @@ def sequence_step_from_contradiction(contradiction_id: str, evidence: list[str],
 def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict], family_view: dict) -> list[str]:
     steps = []
     variant = candidate_variant(candidate)
+    focus = sibling_focus(candidate)
     proof_plan = candidate.get("proof_plan_state", {}) or {}
     last_failed_node = proof_plan.get("last_failed_node")
     steps.append("Establish attacker-controlled baseline state and actor addresses.")
+    if focus:
+        steps.append(f"Drive a branch-specific sequence for sibling focus `{focus}` rather than only replaying the parent order.")
     if variant == "sequence-deepening" and last_failed_node:
         steps.append(f"Re-enter the previously failed sequence node with tighter setup: {last_failed_node}")
     if family_view.get("top_candidate") and family_view.get("top_candidate") != candidate.get("id"):
@@ -431,6 +441,8 @@ def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict], 
             fn = pick_function(contract.get("callable_functions", []), FALLBACK_FUNCTION_MARKERS["trigger"], 0)
             if fn:
                 steps.append(f"Invoke {contract['name']}.{fn['signature']} to open the exploit state transition.")
+    if candidate.get("exploit_hypothesis"):
+        steps.append(f"Pressure the rewritten hypothesis directly: {candidate.get('exploit_hypothesis')}")
     steps.append(f"Assert the protocol lands in the target end-state: {candidate.get('target_end_state', 'protocol failure')}")
     return unique(steps)[:12]
 
@@ -438,7 +450,10 @@ def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict], 
 def build_attack_steps(candidate: dict, resolved_contracts: list[dict], transaction_sequence: list[str], family_view: dict) -> list[str]:
     steps = []
     variant = candidate_variant(candidate)
+    focus = sibling_focus(candidate)
     steps.append(candidate.get("attacker_objective") or candidate.get("exploit_hypothesis", "Drive the candidate toward its target end-state."))
+    if focus:
+        steps.append(f"Use sibling focus `{focus}` as the primary attack posture for this branch.")
     steps.append(f"Operate in variant `{variant}` for this wave.")
     for primitive_id in candidate.get("supporting_primitives", [])[:4]:
         steps.append(f"Use primitive `{primitive_id}` as part of the exploit chain.")
@@ -456,6 +471,7 @@ def build_attack_steps(candidate: dict, resolved_contracts: list[dict], transact
 def build_assertions(candidate: dict, transaction_sequence: list[str], family_view: dict) -> list[str]:
     assertions = []
     variant = candidate_variant(candidate)
+    focus = sibling_focus(candidate)
     proof_plan = candidate.get("proof_plan_state", {}) or {}
     if variant == "assertion-deepening" and proof_plan.get("last_failed_node"):
         assertions.append(f"Re-check previously failed assertion target: {proof_plan['last_failed_node']}")
@@ -463,6 +479,8 @@ def build_assertions(candidate: dict, transaction_sequence: list[str], family_vi
         assertions.append("Assert this branch avoids previously failed sibling nodes before claiming end-state success.")
     if family_view.get("progress_posture") == "regressing":
         assertions.append("Assert this branch reaches a deeper plan node than the regressing family baseline.")
+    if focus:
+        assertions.append(f"Assert this sibling focus `{focus}` reaches a stronger end-state than the parent branch.")
     assertions.extend(candidate.get("assertion_targets", []))
     assertions.extend(candidate.get("falsification_conditions", [])[:2])
     if transaction_sequence:
