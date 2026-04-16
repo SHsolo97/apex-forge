@@ -174,6 +174,176 @@ def render_subagent_prompt(profile: dict, strategic_state: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+
+def profile_map(profiles: list[dict]) -> dict[str, dict]:
+    return {profile["id"]: profile for profile in profiles}
+
+
+def family_posture_map(strategic_state: dict) -> dict[str, dict]:
+    families = strategic_state.get("branch_families", {}).get("families", [])
+    return {item.get("root_candidate"): item for item in families}
+
+
+def candidate_map(board: dict) -> dict[str, dict]:
+    return {item.get("id"): item for item in board.get("chain_candidates", [])}
+
+
+def proof_manifest_candidate_map(proof_manifest: dict) -> dict[str, dict]:
+    mapping: dict[str, dict] = {}
+    entries = proof_manifest.get("proof_targets") or proof_manifest.get("proofs") or []
+    for item in entries:
+        candidate_id = item.get("candidate_id")
+        if candidate_id:
+            mapping[candidate_id] = item
+    return mapping
+
+
+def designated_subagent(packet: dict, profiles: list[dict]) -> dict:
+    profile_index = profile_map(profiles)
+    available_ids = set(profile_index)
+    failure_mode = packet.get("failure_mode")
+    failure_stage = packet.get("failure_stage")
+    fronts = set(packet.get("fronts", []))
+
+    if (
+        any(front in {"oracle and pricing", "mev and ordering", "hostile token semantics", "cross-chain messaging"} for front in fronts)
+        and "domain-specialist-worker" in available_ids
+    ):
+        return profile_index["domain-specialist-worker"]
+    if failure_mode in {"economics"} or any(front in {"oracle and pricing", "mev and ordering"} for front in fronts):
+        return profile_index.get("economic-feasibility-scanner", profile_index["proof-repair-worker"])
+    if failure_stage in {"setup", "environment"} or failure_mode in {"setup", "authority"}:
+        return profile_index.get("terrain-structural-explorer", profile_index["proof-repair-worker"])
+    if packet.get("progress_classification") in {"lateral", "regressed"} or failure_stage in {"trigger", "transition", "assertion"}:
+        return profile_index.get("proof-repair-worker", next(iter(profile_index.values())))
+    return profile_index.get("contradiction-pressure-hunter", next(iter(profile_index.values())))
+
+
+def candidate_file_refs(summary: dict, manifest_entry: dict, verification_item: dict | None) -> dict[str, list[str]]:
+    artifacts = summary.get("artifacts", {})
+    read_paths = [
+        artifacts.get("terrain"),
+        artifacts.get("board"),
+        artifacts.get("fronts"),
+        artifacts.get("rankings"),
+        artifacts.get("proof_manifest"),
+        artifacts.get("verification_report"),
+    ]
+    edit_paths = []
+    project_root = manifest_entry.get("project_root")
+    test_file = manifest_entry.get("test_file")
+    if test_file and project_root and not Path(test_file).is_absolute():
+        test_file = str(Path(project_root) / test_file)
+    if not test_file:
+        test_file = ((manifest_entry.get("project_files") or {}).get("test_file"))
+        if test_file and project_root and not Path(test_file).is_absolute():
+            test_file = str(Path(project_root) / test_file)
+    if test_file:
+        edit_paths.append(test_file)
+        read_paths.append(test_file)
+    artifact_path = (verification_item or {}).get("artifact_path")
+    if artifact_path:
+        read_paths.append(artifact_path)
+    deduped_read = [item for item in dict.fromkeys(path for path in read_paths if path)]
+    deduped_edit = [item for item in dict.fromkeys(path for path in edit_paths if path)]
+    return {"files_to_read": deduped_read, "files_to_edit": deduped_edit}
+
+
+def finish_line(packet: dict) -> str:
+    if packet.get("failure_stage") == "setup":
+        return "Produce a runnable proof branch that reaches the first non-setup exploit step under the current variant."
+    if packet.get("failure_stage") in {"trigger", "sequence", "transition"}:
+        return "Produce a runnable proof branch that reaches a deeper exploit node than the current failed branch."
+    if packet.get("failure_stage") == "assertion":
+        return "Produce a runnable proof branch that preserves the exploit path and demonstrates the targeted invariant break with a concrete assertion."
+    if packet.get("status") == "unverified":
+        return "Convert the planned branch into a runnable proof with at least one observed exploit-state transition."
+    return "Deepen the current branch into a runnable proof or fail fast with a sharper blocker that narrows the next branch mutation."
+
+
+def bounded_task_prompt(packet: dict, designated: dict) -> str:
+    files = "\n".join(f"- {path}" for path in packet.get("files_to_read", [])) or "- none recorded"
+    edit_files = "\n".join(f"- {path}" for path in packet.get("files_to_edit", [])) or "- none recorded"
+    blockers = "\n".join(f"- {gap}" for gap in packet.get("blocking_gaps", [])) or "- none recorded"
+    fronts = ", ".join(packet.get("fronts", [])) or "none recorded"
+    contradictions = ", ".join(packet.get("supporting_contradictions", [])) or "none recorded"
+    return "\n".join(
+        [
+            f"You are the `{designated['id']}` subagent.",
+            f"Work only on branch `{packet['candidate_id']}` variant `{packet.get('candidate_variant', 'primary')}`.",
+            f"Current fronts: {fronts}.",
+            f"Supporting contradictions: {contradictions}.",
+            f"Failure stage: {packet.get('failure_stage', 'unknown')}.",
+            f"Failed node: {packet.get('failed_node', 'unknown')}.",
+            f"Branch family posture: {packet.get('branch_family_posture', 'unknown')}.",
+            "Read these files first:",
+            files,
+            "You may edit only these files unless a directly adjacent fix is required:",
+            edit_files,
+            "Current blockers:",
+            blockers,
+            f"Finish line: {packet['expected_finish_line']}",
+            "Return only an integration-ready summary: what changed, what still blocks, and whether the branch deepened or failed fast.",
+        ]
+    )
+
+
+def derive_proof_escalation(summary: dict, strategic_state: dict, profiles: list[dict]) -> dict:
+    artifacts = summary.get("artifacts", {})
+    board = load_json(Path(artifacts["board"])) if artifacts.get("board") else {}
+    rankings = load_json(Path(artifacts["rankings"])) if artifacts.get("rankings") else {}
+    verification = load_json(Path(artifacts["verification_report"])) if artifacts.get("verification_report") else {}
+    proof_manifest = load_json(Path(artifacts["proof_manifest"])) if artifacts.get("proof_manifest") else {}
+
+    candidates = candidate_map(board)
+    manifests = proof_manifest_candidate_map(proof_manifest)
+    family_map = family_posture_map(strategic_state)
+    ranked_by_id = {item.get("candidate_id"): item for item in rankings.get("ranked_candidates", [])}
+    rejected_by_id = {item.get("candidate_id"): item for item in verification.get("rejected_proofs", [])}
+
+    packets = []
+    for candidate_id in summary.get("attempted_candidates", []):
+        candidate = candidates.get(candidate_id)
+        if not candidate:
+            continue
+        manifest_entry = manifests.get(candidate_id, {})
+        verification_item = rejected_by_id.get(candidate_id)
+        lineage = candidate.get("candidate_lineage", {})
+        root_candidate = lineage.get("root_candidate", candidate_id)
+        family = family_map.get(root_candidate, {})
+        ranked = ranked_by_id.get(candidate_id, {})
+        packet = {
+            "candidate_id": candidate_id,
+            "candidate_variant": lineage.get("variant", candidate.get("proof_plan_state", {}).get("current_variant", "primary")),
+            "root_candidate": root_candidate,
+            "title": candidate.get("title"),
+            "fronts": candidate.get("fronts", []),
+            "supporting_contradictions": candidate.get("supporting_contradictions", []),
+            "failed_node": (verification_item or {}).get("failed_node"),
+            "failure_stage": (verification_item or {}).get("failure_stage"),
+            "failure_mode": (verification_item or {}).get("failure_mode"),
+            "status": (verification_item or {}).get("status", "pending"),
+            "progress_classification": (verification_item or {}).get("progress") or lineage.get("progress_assessment"),
+            "branch_family_posture": family.get("progress_posture"),
+            "blocking_gaps": (verification_item or {}).get("blocking_gaps", []),
+            "why_now": ranked.get("why_now"),
+        }
+        packet.update(candidate_file_refs(summary, manifest_entry, verification_item))
+        packet["expected_finish_line"] = finish_line(packet)
+        designated = designated_subagent(packet, profiles)
+        packet["designated_subagent_id"] = designated["id"]
+        packet["designated_model"] = designated["model"]
+        packet["designated_model_reasoning_effort"] = designated["model_reasoning_effort"]
+        packet["bounded_task_prompt"] = bounded_task_prompt(packet, designated)
+        packets.append(packet)
+
+    return {
+        "workspace": summary.get("workspace"),
+        "stop_reason": strategic_state.get("stop_reason"),
+        "dispatch_packets": packets,
+    }
+
+
 def derive_strategic_state(summary: dict) -> dict:
     artifacts = summary.get("artifacts", {})
     board = load_json(Path(artifacts["board"])) if artifacts.get("board") else {}
@@ -324,6 +494,7 @@ Use it to continue operating on that workspace after `apex-forge` has already pr
 - agent definitions: `agents/openai.yaml`
 - pinned subagent profiles: `references/subagent-profiles.json`
 - role prompts: `agents/*.md`
+- escalation packets: `references/proof-escalation.json`
 
 ## Operating Rule
 
@@ -361,6 +532,10 @@ def render_subagents_reference() -> str:
     return Path('/home/suhail/Projects/Personal/skills/apex-forge/references/subagents.md').read_text()
 
 
+def render_proof_escalation_reference(escalation: dict) -> str:
+    return json.dumps(escalation, indent=2, sort_keys=True) + "\n"
+
+
 def render_helper_script() -> str:
     return '''#!/usr/bin/env python3
 """Print the bound target workspace, forge artifacts, and strategic state for this compiled skill."""
@@ -393,6 +568,7 @@ def main() -> None:
     summary = load_json(summary_path)
     strategic_state = derive_strategic_state(summary)
     subagent_profiles = derive_subagent_profiles(strategic_state)
+    escalation = derive_proof_escalation(summary, strategic_state, subagent_profiles)
     skill_path = Path(args.skill_path).resolve() if args.skill_path else default_skill_path()
     skill_dir = skill_path / args.skill_name
 
@@ -405,6 +581,7 @@ def main() -> None:
     (rendered_skill_dir / 'references' / 'strategic-state.json').write_text(render_strategic_state_reference(strategic_state))
     (rendered_skill_dir / 'references' / 'subagents.md').write_text(render_subagents_reference())
     (rendered_skill_dir / 'references' / 'subagent-profiles.json').write_text(render_subagent_profiles_reference(subagent_profiles))
+    (rendered_skill_dir / 'references' / 'proof-escalation.json').write_text(render_proof_escalation_reference(escalation))
     agents_dir = rendered_skill_dir / 'agents'
     agents_dir.mkdir(parents=True, exist_ok=True)
     (agents_dir / 'openai.yaml').write_text(render_agents_yaml(summary, subagent_profiles))
