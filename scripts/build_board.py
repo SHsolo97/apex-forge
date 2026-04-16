@@ -49,7 +49,7 @@ FRONT_INVARIANT_HINTS = {
     "authority and governance": ["inv-authority"],
     "composability and imported trust": ["inv-integrations"],
     "upgrade and initialization": ["inv-authority"],
-    "lifecycle and settlement timing": ["inv-accounting", "inv-integrations"],
+    "lifecycle and settlement timing": ["inv-accounting", "inv-lifecycle"],
 }
 
 
@@ -63,27 +63,63 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def terrain_domain(terrain: dict) -> dict:
+    return terrain.get("domain_terrain", {})
+
+
+def terrain_signals(terrain: dict) -> dict:
+    return terrain.get("runtime_signals", {})
+
+
+def terrain_target_profile(terrain: dict) -> dict:
+    return terrain.get("target_profile", {})
+
+
+def terrain_topology(terrain: dict) -> dict:
+    return terrain.get("topology", {})
+
+
+def terrain_privilege_surface(terrain: dict) -> dict:
+    return terrain.get("privilege_surface", {})
+
+
+def unique(items: list[str]) -> list[str]:
+    return sorted(set(item for item in items if item))
+
+
 def build_claims(terrain: dict) -> list[ProtocolClaim]:
+    domain = terrain_domain(terrain)
+    critical_end_states = domain.get("critical_end_states", {})
+    trust_graph = domain.get("trust_graph", {})
+    lifecycle_map = domain.get("lifecycle_map", {})
+    target_profile = terrain_target_profile(terrain)
+    runtime_signals = terrain_signals(terrain)
+
     claims = [
         ProtocolClaim(
             id="claim-solvency",
             statement="Value-bearing flows remain solvent under expected execution.",
-            evidence=terrain["value_system"]["insolvency_surfaces"],
+            evidence=terrain["value_system"].get("insolvency_surfaces", []) + critical_end_states.get("end_states", []),
         ),
         ProtocolClaim(
             id="claim-privilege",
             statement="Privileged transitions remain within intended authority bounds.",
-            evidence=terrain["authority_system"]["admin_authorities"] + terrain["authority_system"]["upgrade_keys"],
+            evidence=terrain["authority_system"].get("admin_authorities", []) + terrain["authority_system"].get("upgrade_keys", []),
         ),
         ProtocolClaim(
             id="claim-integrations",
             statement="Imported trust from integrations does not violate local assumptions.",
-            evidence=sum(terrain["integration_surfaces"].values(), []),
+            evidence=trust_graph.get("trust_boundaries", []) + trust_graph.get("external_dependencies", []),
         ),
         ProtocolClaim(
             id="claim-lifecycle",
             statement="Timing, settlement, and queue transitions preserve value and liveness assumptions.",
-            evidence=terrain["time_and_ordering"]["delayed_settlement"] + terrain["time_and_ordering"]["queue_processing"],
+            evidence=terrain["time_and_ordering"].get("delayed_settlement", []) + lifecycle_map.get("timing_windows", []),
+        ),
+        ProtocolClaim(
+            id="claim-operating-posture",
+            statement="The current workspace shape and runtime signals describe the real attack surface better than documentation does.",
+            evidence=target_profile.get("runtime_surfaces", []) + runtime_signals.get("recommended_biases", []),
         ),
     ]
     return [claim for claim in claims if claim.evidence]
@@ -91,35 +127,37 @@ def build_claims(terrain: dict) -> list[ProtocolClaim]:
 
 def build_invariants(claims: list[ProtocolClaim], terrain: dict) -> list[Invariant]:
     claim_ids = {claim.id for claim in claims}
+    domain = terrain_domain(terrain)
+    fragile = domain.get("state_hotspots", {}).get("fragile_invariants", [])
     invariants = []
-    if terrain["value_system"]["flows"]:
+    if terrain["value_system"].get("flows") or "assets-liabilities-align" in fragile:
         invariants.append(
             Invariant(
                 id="inv-accounting",
                 category="accounting",
-                statement="Accounting units stay aligned with asset-moving flows.",
-                backing_claims=sorted(claim_ids & {"claim-solvency"}),
+                statement="Accounting units stay aligned with asset-moving flows and liabilities.",
+                backing_claims=sorted(claim_ids & {"claim-solvency", "claim-operating-posture"}),
             )
         )
-    if terrain["authority_system"]["admin_authorities"] or terrain["authority_system"]["upgrade_keys"]:
+    if terrain["authority_system"].get("admin_authorities") or terrain["authority_system"].get("upgrade_keys"):
         invariants.append(
             Invariant(
                 id="inv-authority",
                 category="authority",
-                statement="Privileged transitions require intended callers and lifecycle constraints.",
+                statement="Privileged transitions require intended callers, governance, and lifecycle constraints.",
                 backing_claims=sorted(claim_ids & {"claim-privilege"}),
             )
         )
-    if sum(terrain["integration_surfaces"].values(), []):
+    if sum(terrain["integration_surfaces"].values(), []) or domain.get("trust_graph", {}).get("trust_boundaries"):
         invariants.append(
             Invariant(
                 id="inv-integrations",
                 category="integration",
-                statement="External dependencies cannot break local safety assumptions.",
-                backing_claims=sorted(claim_ids & {"claim-integrations"}),
+                statement="External dependencies cannot invalidate local safety assumptions or accounting truth.",
+                backing_claims=sorted(claim_ids & {"claim-integrations", "claim-operating-posture"}),
             )
         )
-    if terrain["time_and_ordering"]["delayed_settlement"] or terrain["time_and_ordering"]["queue_processing"]:
+    if terrain["time_and_ordering"].get("delayed_settlement") or terrain["time_and_ordering"].get("queue_processing"):
         invariants.append(
             Invariant(
                 id="inv-lifecycle",
@@ -133,6 +171,10 @@ def build_invariants(claims: list[ProtocolClaim], terrain: dict) -> list[Invaria
 
 def build_primitives(terrain: dict) -> list[Primitive]:
     primitives = []
+    domain = terrain_domain(terrain)
+    privilege_surface = terrain_privilege_surface(terrain)
+    topology = terrain_topology(terrain)
+
     for contract in terrain["contracts"]:
         contract_path = contract["source_path"]
         if contract["upgradeability_model"] != "direct-or-unknown":
@@ -145,12 +187,12 @@ def build_primitives(terrain: dict) -> list[Primitive]:
                     chain_potential="upgrade and initialization",
                 )
             )
-        if contract["privileged_entrypoints"]:
+        if contract["privileged_entrypoints"] or contract["name"] in terrain["authority_system"].get("emergency_powers", []):
             primitives.append(
                 Primitive(
                     id=f"primitive-privilege-{contract['name'].lower()}",
                     source_location=contract_path,
-                    condition="Privileged entrypoints detected.",
+                    condition="Privileged entrypoints or emergency powers detected.",
                     why_it_matters="Authority slippage can chain into governance or direct asset-impact paths.",
                     chain_potential="authority and governance",
                 )
@@ -185,49 +227,110 @@ def build_primitives(terrain: dict) -> list[Primitive]:
                     chain_potential="lifecycle and settlement timing",
                 )
             )
+
+    if topology.get("low_level_call_count", 0) > 0:
+        primitives.append(
+            Primitive(
+                id="primitive-low-level-calls",
+                source_location="topology",
+                condition="Low-level call surfaces present.",
+                why_it_matters="Low-level calls can collapse local assumptions about control flow and settlement sequencing.",
+                chain_potential="composability and imported trust",
+            )
+        )
+    if privilege_surface.get("hot_terms"):
+        primitives.append(
+            Primitive(
+                id="primitive-privilege-surface-hotspots",
+                source_location="privilege_surface",
+                condition="Privilege-heavy file set detected from terrain dissection.",
+                why_it_matters="Concentrated privilege hotspots often anchor the best authority and upgrade chains.",
+                chain_potential="authority and governance",
+            )
+        )
+    if domain.get("value_flow", {}).get("critical_state_transitions"):
+        primitives.append(
+            Primitive(
+                id="primitive-critical-state-transitions",
+                source_location="domain_terrain.value_flow",
+                condition="Critical value and lifecycle transitions identified by terrain dissection.",
+                why_it_matters="Attack chains form around critical transitions more reliably than around isolated functions.",
+                chain_potential="accounting and solvency",
+            )
+        )
     return primitives
 
 
 def build_contradictions(terrain: dict) -> list[Contradiction]:
     contradictions = []
-    if terrain["authority_system"]["upgrade_keys"] and not terrain["authority_system"]["governance_authorities"]:
+    signals = terrain_signals(terrain)
+    domain = terrain_domain(terrain)
+    trust_graph = domain.get("trust_graph", {})
+    lifecycle_map = domain.get("lifecycle_map", {})
+    topology = terrain_topology(terrain)
+
+    if terrain["authority_system"].get("upgrade_keys") and not terrain["authority_system"].get("governance_authorities"):
         contradictions.append(
             Contradiction(
                 id="contr-upgrade-without-governance",
                 tension="Upgradeable surfaces exist without an obvious governance lane.",
-                evidence=terrain["authority_system"]["upgrade_keys"],
+                evidence=terrain["authority_system"].get("upgrade_keys", []),
             )
         )
-    if terrain["value_system"]["insolvency_surfaces"] and terrain["integration_surfaces"]["oracle_dependencies"]:
+    if terrain["value_system"].get("insolvency_surfaces") and terrain["integration_surfaces"].get("oracle_dependencies"):
         contradictions.append(
             Contradiction(
                 id="contr-solvency-oracle-coupling",
                 tension="Solvency-sensitive flows appear coupled to oracle-dependent surfaces.",
-                evidence=terrain["value_system"]["insolvency_surfaces"] + terrain["integration_surfaces"]["oracle_dependencies"],
+                evidence=terrain["value_system"].get("insolvency_surfaces", []) + terrain["integration_surfaces"].get("oracle_dependencies", []),
             )
         )
-    if terrain["integration_surfaces"]["callback_surfaces"] and terrain["value_system"]["flows"]:
+    if terrain["integration_surfaces"].get("callback_surfaces") and terrain["value_system"].get("flows"):
         contradictions.append(
             Contradiction(
                 id="contr-callback-value-coupling",
                 tension="Value-moving flows coexist with callback-capable external surfaces.",
-                evidence=terrain["integration_surfaces"]["callback_surfaces"] + terrain["value_system"]["insolvency_surfaces"],
+                evidence=terrain["integration_surfaces"].get("callback_surfaces", []) + terrain["value_system"].get("insolvency_surfaces", []),
             )
         )
-    if terrain["time_and_ordering"]["delayed_settlement"] and terrain["value_system"]["insolvency_surfaces"]:
+    if terrain["time_and_ordering"].get("delayed_settlement") and terrain["value_system"].get("insolvency_surfaces"):
         contradictions.append(
             Contradiction(
                 id="contr-delayed-settlement-value-pressure",
                 tension="Delayed settlement overlaps with insolvency-sensitive value flows.",
-                evidence=terrain["time_and_ordering"]["delayed_settlement"] + terrain["value_system"]["insolvency_surfaces"],
+                evidence=terrain["time_and_ordering"].get("delayed_settlement", []) + terrain["value_system"].get("insolvency_surfaces", []),
             )
         )
-    if terrain["authority_system"]["emergency_powers"] and not terrain["authority_system"]["governance_authorities"]:
+    if terrain["authority_system"].get("emergency_powers") and not terrain["authority_system"].get("governance_authorities"):
         contradictions.append(
             Contradiction(
                 id="contr-emergency-without-governance",
                 tension="Emergency powers exist without a visible governance lane to constrain them.",
-                evidence=terrain["authority_system"]["emergency_powers"],
+                evidence=terrain["authority_system"].get("emergency_powers", []),
+            )
+        )
+    if trust_graph.get("likely_trust_lies") and signals.get("integration_intensity") in {"medium", "high"}:
+        contradictions.append(
+            Contradiction(
+                id="contr-imported-trust-pressure",
+                tension="The workspace imports trust assumptions that the runtime signals classify as integration-heavy.",
+                evidence=trust_graph.get("likely_trust_lies", []) + signals.get("recommended_biases", []),
+            )
+        )
+    if topology.get("low_level_call_count", 0) > 0 and terrain["value_system"].get("insolvency_surfaces"):
+        contradictions.append(
+            Contradiction(
+                id="contr-low-level-call-value-coupling",
+                tension="Low-level call surfaces exist alongside insolvency-sensitive state transitions.",
+                evidence=[str(topology.get("low_level_call_count", 0))] + terrain["value_system"].get("insolvency_surfaces", []),
+            )
+        )
+    if lifecycle_map.get("timing_windows") and signals.get("timing_sensitivity") in {"medium", "high"}:
+        contradictions.append(
+            Contradiction(
+                id="contr-timing-window-pressure",
+                tension="The terrain exposes timing windows and the runtime signals classify the workspace as timing-sensitive.",
+                evidence=lifecycle_map.get("timing_windows", []) + signals.get("recommended_biases", []),
             )
         )
     return contradictions
@@ -252,30 +355,66 @@ def build_fronts(primitives: list[Primitive]) -> list[AttackFront]:
 
 
 def front_contracts(front_name: str, terrain: dict) -> list[str]:
+    topology_contracts = []
+    for item in terrain_topology(terrain).get("contracts", []):
+        topology_contracts.extend(item.get("declared_types", []))
     if front_name == "accounting and solvency":
-        return sorted(set(terrain["value_system"]["insolvency_surfaces"] + terrain["value_system"]["accounting_units"]))
+        return unique(terrain["value_system"].get("insolvency_surfaces", []) + terrain["value_system"].get("accounting_units", []) + topology_contracts)
     if front_name == "authority and governance":
-        return sorted(set(terrain["authority_system"]["admin_authorities"] + terrain["authority_system"]["upgrade_keys"]))
+        return unique(terrain["authority_system"].get("admin_authorities", []) + terrain["authority_system"].get("upgrade_keys", []) + terrain["authority_system"].get("emergency_powers", []))
     if front_name == "composability and imported trust":
         contracts = []
         for key in terrain["integration_surfaces"]:
             contracts.extend(terrain["integration_surfaces"][key])
-        return sorted(set(contracts))
+        return unique(contracts + topology_contracts)
     if front_name == "upgrade and initialization":
-        return sorted(set(terrain["authority_system"]["upgrade_keys"]))
+        return unique(terrain["authority_system"].get("upgrade_keys", []))
     if front_name == "lifecycle and settlement timing":
-        return sorted(set(terrain["time_and_ordering"]["delayed_settlement"] + terrain["time_and_ordering"]["queue_processing"]))
+        return unique(terrain["time_and_ordering"].get("delayed_settlement", []) + terrain["time_and_ordering"].get("queue_processing", []) + topology_contracts)
     return []
+
+
+def contradiction_matches(front_name: str, contradictions: list[Contradiction]) -> list[str]:
+    keywords = {
+        "accounting and solvency": ["solvency", "value", "accounting"],
+        "authority and governance": ["governance", "emergency", "upgrade"],
+        "composability and imported trust": ["trust", "integration", "call", "oracle", "callback"],
+        "upgrade and initialization": ["upgrade", "initializer"],
+        "lifecycle and settlement timing": ["settlement", "timing", "window", "queue", "lifecycle"],
+    }
+    matched = []
+    for contradiction in contradictions:
+        tension = contradiction.tension.lower()
+        if any(term in tension for term in keywords.get(front_name, [])):
+            matched.append(contradiction.id)
+    return unique(matched)
 
 
 def build_chain_candidates(fronts: list[AttackFront], terrain: dict, contradictions: list[Contradiction], invariants: list[Invariant]) -> list[ChainCandidate]:
     invariant_ids = {invariant.id for invariant in invariants}
-    contradiction_text = {item["id"] if isinstance(item, dict) else item.id for item in contradictions}
+    signals = terrain_signals(terrain)
+    domain = terrain_domain(terrain)
     candidates = []
     for front in fronts:
         affected_invariants = [iid for iid in FRONT_INVARIANT_HINTS.get(front.name, []) if iid in invariant_ids]
         target_contracts = front_contracts(front.name, terrain)
-        pressure_signals = sorted(set(front.candidate_ids + [cid for cid in contradiction_text if front.name.split()[0] in cid or front.name.split()[-1] in cid]))
+        contradiction_ids = contradiction_matches(front.name, contradictions)
+        pressure_signals = unique(front.candidate_ids + contradiction_ids + signals.get("recommended_biases", []))
+        prerequisites = [
+            "Terrain-enriched review",
+            "Board-guided target setup",
+            "Trace the critical transition sequence",
+        ]
+        if signals.get("integration_intensity") in {"medium", "high"} and front.name == "composability and imported trust":
+            prerequisites.append("Validate imported trust assumptions against integration graph")
+        if signals.get("timing_sensitivity") in {"medium", "high"} and front.name == "lifecycle and settlement timing":
+            prerequisites.append("Reconstruct ordering-sensitive lifecycle window")
+        if signals.get("economic_intensity") in {"medium", "high"} and front.name == "accounting and solvency":
+            prerequisites.append("Estimate capital and accounting pressure requirements")
+        hypotheses_tail = domain.get("critical_end_states", {}).get("impact_notes", [])
+        exploit_hypothesis = FRONT_HYPOTHESES.get(front.name, f"Drive pressure through the {front.name} front until a broken protocol claim becomes reachable.")
+        if hypotheses_tail:
+            exploit_hypothesis = exploit_hypothesis + " " + hypotheses_tail[0]
         candidates.append(
             ChainCandidate(
                 id=f"candidate-{front.id}",
@@ -284,11 +423,11 @@ def build_chain_candidates(fronts: list[AttackFront], terrain: dict, contradicti
                 target_end_state=FRONT_END_STATES.get(front.name, f"Reach a credible {front.name} failure end-state."),
                 blocker_assumptions=["Need source-level validation.", "Need target-specific state setup."],
                 execution_medium="foundry",
-                prerequisites=["Terrain-enriched review", "Board-guided target setup", "Trace the critical transition sequence"],
+                prerequisites=prerequisites,
                 maturity="plausible",
                 affected_invariants=affected_invariants,
                 target_contracts=target_contracts,
-                exploit_hypothesis=FRONT_HYPOTHESES.get(front.name, f"Drive pressure through the {front.name} front until a broken protocol claim becomes reachable."),
+                exploit_hypothesis=exploit_hypothesis,
                 pressure_signals=pressure_signals,
             )
         )
