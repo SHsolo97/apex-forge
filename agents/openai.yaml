@@ -1,0 +1,4 @@
+interface:
+  display_name: "Apex Forge"
+  short_description: "Doctrine-only apex auditor scaffold"
+  default_prompt: "Use this skill to load the apex forge doctrine set and shape a new target-specific auditor runtime."
