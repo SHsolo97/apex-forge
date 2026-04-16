@@ -553,7 +553,7 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
         ],
         "transaction_sequence": transaction_sequence,
         "proof_state": "conversion-planned" if conversion_mode else "contradiction-planned",
-        "real_execution_mode": "mev-conversion-observation" if conversion_mode and is_mev_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "mev-observation" if is_mev_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "cross-chain-observation" if is_cross_chain_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "liveness-observation" if is_liveness_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder",
+        "real_execution_mode": "mev-conversion-observation" if conversion_mode and is_mev_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "oracle-conversion-observation" if conversion_mode and is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "cross-chain-conversion-observation" if conversion_mode and is_cross_chain_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "mev-observation" if is_mev_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "cross-chain-observation" if is_cross_chain_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "liveness-observation" if is_liveness_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder",
         "proof_plan_state": proof_plan_state(candidate, transaction_sequence, success_assertions),
         "project_files": {
             "test_file": str(test_file),
@@ -852,6 +852,13 @@ error ApexOracleObservation(
     uint256 deltaObserved
 );
 
+error ApexOracleConversionObservation(
+    int256 priceBefore,
+    int256 priceAfter,
+    uint256 deltaObserved,
+    uint256 conversionReady
+);
+
 struct OracleSnapshot {
     bool readSucceeded;
     int256 price;
@@ -1134,6 +1141,13 @@ error ApexCrossChainObservation(
     uint256 replayObserved
 );
 
+error ApexCrossChainConversionObservation(
+    uint256 counterBefore,
+    uint256 counterAfter,
+    uint256 acceptanceObserved,
+    uint256 conversionReady
+);
+
 struct CrossChainSnapshot {
     bool readSucceeded;
     uint256 counter;
@@ -1247,7 +1261,33 @@ def render_accounting_execution() -> str:
         );'''
 
 
-def render_oracle_execution() -> str:
+def render_oracle_execution(manifest_entry: dict) -> str:
+    conversion_mode = manifest_entry.get("real_execution_mode") == "oracle-conversion-observation"
+    if conversion_mode:
+        return '''        if (primaryTarget == address(0)) {
+            revert AssertionFailed("oracle conversion harness requires a bound primary target");
+        }
+
+        OracleSnapshot memory beforeState = _snapshotOracle(primaryTarget);
+        if (!beforeState.readSucceeded) {
+            revert AssertionFailed("oracle conversion harness could not read a price-like value");
+        }
+
+        (bool updateAttempted, bool updateSucceeded) = _exerciseOraclePath(primaryTarget, beforeState.price);
+        OracleSnapshot memory afterState = _snapshotOracle(primaryTarget);
+        bool deltaObserved = afterState.readSucceeded && beforeState.price != afterState.price;
+        bool conversionReady = deltaObserved && updateSucceeded;
+
+        if (!updateAttempted) {
+            revert AssertionFailed("oracle conversion harness could not attempt an update path");
+        }
+
+        revert ApexOracleConversionObservation(
+            beforeState.price,
+            afterState.price,
+            deltaObserved ? 1 : 0,
+            conversionReady ? 1 : 0
+        );'''
     return '''        if (primaryTarget == address(0)) {
             revert AssertionFailed("oracle harness requires a bound primary target");
         }
@@ -1453,7 +1493,33 @@ def render_mev_execution(manifest_entry: dict) -> str:
         );'''
 
 
-def render_cross_chain_execution() -> str:
+def render_cross_chain_execution(manifest_entry: dict) -> str:
+    conversion_mode = manifest_entry.get("real_execution_mode") == "cross-chain-conversion-observation"
+    if conversion_mode:
+        return '''        if (primaryTarget == address(0)) {
+            revert AssertionFailed("cross-chain conversion harness requires a bound primary target");
+        }
+
+        CrossChainSnapshot memory beforeState = _snapshotCrossChain(primaryTarget);
+        if (!beforeState.readSucceeded) {
+            revert AssertionFailed("cross-chain conversion harness could not read a message progress value");
+        }
+
+        (bool actionAttempted, bool actionSucceeded) = _exerciseCrossChainPath(primaryTarget);
+        CrossChainSnapshot memory afterState = _snapshotCrossChain(primaryTarget);
+        bool acceptanceObserved = afterState.readSucceeded && beforeState.counter != afterState.counter;
+        bool conversionReady = acceptanceObserved && actionSucceeded;
+
+        if (!actionAttempted) {
+            revert AssertionFailed("cross-chain conversion harness could not attempt any message path");
+        }
+
+        revert ApexCrossChainConversionObservation(
+            beforeState.counter,
+            afterState.counter,
+            acceptanceObserved ? 1 : 0,
+            conversionReady ? 1 : 0
+        );'''
     return '''        if (primaryTarget == address(0)) {
             revert AssertionFailed("cross-chain harness requires a bound primary target");
         }
@@ -1516,11 +1582,11 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
         *[f"sibling failed node: {node}" for node in family_view.get('sibling_failed_nodes', [])[:3]],
     ])
     if oracle_candidate:
-        execution_block = render_oracle_execution()
+        execution_block = render_oracle_execution(manifest_entry)
     elif mev_candidate:
         execution_block = render_mev_execution(manifest_entry)
     elif cross_chain_candidate:
-        execution_block = render_cross_chain_execution()
+        execution_block = render_cross_chain_execution(manifest_entry)
     elif token_candidate:
         execution_block = render_token_execution()
     elif liveness_candidate:

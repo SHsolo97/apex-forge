@@ -56,12 +56,14 @@ STATE_REACHED_VARIANTS = {
     "accounting-delta-observed": "accounting-assertion-deepening",
     "accounting-path-executed": "accounting-transition-deepening",
     "oracle-delta-observed": "oracle-assertion-deepening",
+    "oracle-impact-conversion-observed": "oracle-impact-conversion-deepening",
     "oracle-update-executed": "oracle-update-deepening",
     "token-mismatch-observed": "token-mismatch-deepening",
     "token-delta-observed": "token-delta-deepening",
     "progress-delta-observed": "liveness-progress-deepening",
     "stuck-state-observed": "liveness-stuck-state-deepening",
     "cross-chain-acceptance-observed": "cross-chain-acceptance-impact-deepening",
+    "cross-chain-impact-conversion-observed": "cross-chain-impact-conversion-deepening",
     "cross-chain-path-executed": "cross-chain-path-deepening",
     "ordering-delta-observed": "ordering-assertion-deepening",
     "ordering-extraction-conversion-observed": "ordering-impact-conversion-deepening",
@@ -192,6 +194,16 @@ def contradiction_for_rejection(rejection: dict) -> tuple[str, str]:
         return (
             f"contr-proof-ordering-delta-{candidate_id}",
             f"Proof attempt for {candidate_id} observed an ordering-sensitive state delta that is not yet converted into a concrete extraction or user-loss proof.",
+        )
+    if state_reached == "oracle-impact-conversion-observed" or failed_node == "observed-oracle-impact-conversion":
+        return (
+            f"contr-proof-oracle-conversion-{candidate_id}",
+            f"Proof attempt for {candidate_id} converted an oracle delta into a stronger liquidation, pricing, or accounting conversion signal that still needs final exploit proof.",
+        )
+    if state_reached == "cross-chain-impact-conversion-observed" or failed_node == "observed-cross-chain-impact-conversion":
+        return (
+            f"contr-proof-cross-chain-conversion-{candidate_id}",
+            f"Proof attempt for {candidate_id} converted cross-chain acceptance into a stronger downstream impact signal that still needs final exploit proof.",
         )
     if state_reached == "cross-chain-acceptance-observed" or failed_node == "observed-cross-chain-message-acceptance":
         return (
@@ -352,6 +364,17 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
             updated.setdefault("pressure_signals", []).append("variant-accounting-assertion")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed call path into measurable accounting delta")
+    elif evidence.get("kind") == "oracle-conversion-observation":
+        updated.setdefault("observed_evidence", []).append(evidence)
+        if evidence.get("delta_observed"):
+            updated.setdefault("state_transition_targets", []).append("observed-oracle-conversion-path")
+            updated.setdefault("pressure_signals", []).append("observed-oracle-conversion")
+        if evidence.get("conversion_ready"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed oracle conversion signal")
+            updated.setdefault("pressure_signals", []).append("observed-oracle-impact-conversion")
+            updated.setdefault("pressure_signals", []).append("variant-oracle-conversion")
+        else:
+            updated.setdefault("setup_requirements", []).append("convert the oracle conversion signal into liquidation, pricing, or accounting proof")
     elif evidence.get("kind") == "oracle-observation":
         updated.setdefault("observed_evidence", []).append(evidence)
         if evidence.get("update_succeeded"):
@@ -394,6 +417,17 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
             updated.setdefault("pressure_signals", []).append("variant-liveness-progress")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed liveness path into measurable stuck-state impact")
+    elif evidence.get("kind") == "cross-chain-conversion-observation":
+        updated.setdefault("observed_evidence", []).append(evidence)
+        if evidence.get("acceptance_observed"):
+            updated.setdefault("state_transition_targets", []).append("observed-cross-chain-conversion-path")
+            updated.setdefault("pressure_signals", []).append("observed-cross-chain-conversion")
+        if evidence.get("conversion_ready"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed cross-chain conversion signal")
+            updated.setdefault("pressure_signals", []).append("observed-cross-chain-impact-conversion")
+            updated.setdefault("pressure_signals", []).append("variant-cross-chain-conversion")
+        else:
+            updated.setdefault("setup_requirements", []).append("convert the cross-chain conversion signal into concrete downstream impact proof")
     elif evidence.get("kind") == "cross-chain-observation":
         updated.setdefault("observed_evidence", []).append(evidence)
         if evidence.get("action_succeeded"):
