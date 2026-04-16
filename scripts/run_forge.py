@@ -199,6 +199,90 @@ def available_branch_attempts(board: dict, rankings: dict | None = None) -> set[
     return attempts
 
 
+def contradiction_class_for_candidate(candidate: dict) -> str:
+    supporting = candidate.get("supporting_contradictions", []) or []
+    evidence_native = [item for item in supporting if item.startswith("contr-proof-")]
+    if evidence_native:
+        contradiction_id = evidence_native[-1]
+        parts = contradiction_id.split("-")
+        if len(parts) >= 4:
+            return "-".join(parts[2:-1])
+        return contradiction_id.removeprefix("contr-proof-")
+    return "baseline"
+
+
+def contradiction_class_summary(board: dict, rankings: dict | None = None) -> dict:
+    ranking_map = {item["candidate_id"]: item for item in (rankings or {}).get("ranked_candidates", [])}
+    classes = {}
+    for candidate in board.get("chain_candidates", []):
+        contradiction_class = contradiction_class_for_candidate(candidate)
+        entry = classes.setdefault(contradiction_class, {
+            "class": contradiction_class,
+            "candidate_ids": [],
+            "active_candidates": [],
+            "deepened_candidates": [],
+            "verified_candidates": [],
+            "top_score": None,
+        })
+        candidate_id = candidate.get("id")
+        entry["candidate_ids"].append(candidate_id)
+        if candidate.get("maturity") not in {"blocked", "verified", "falsified"}:
+            entry["active_candidates"].append(candidate_id)
+        if candidate.get("maturity") == "verified":
+            entry["verified_candidates"].append(candidate_id)
+        progress = ((candidate.get("candidate_lineage", {}) or {}).get("progress_assessment", {}) or {}).get("classification")
+        if progress == "deepened":
+            entry["deepened_candidates"].append(candidate_id)
+        score = ranking_map.get(candidate_id, {}).get("score")
+        if score is not None:
+            entry["top_score"] = score if entry["top_score"] is None else max(entry["top_score"], score)
+    ordered = []
+    for item in classes.values():
+        item["candidate_ids"] = sorted(set(item["candidate_ids"]))
+        item["active_candidates"] = sorted(set(item["active_candidates"]))
+        item["deepened_candidates"] = sorted(set(item["deepened_candidates"]))
+        item["verified_candidates"] = sorted(set(item["verified_candidates"]))
+        item["active_count"] = len(item["active_candidates"])
+        item["deepened_count"] = len(item["deepened_candidates"])
+        item["verified_count"] = len(item["verified_candidates"])
+        ordered.append(item)
+    ordered.sort(key=lambda item: (-item["deepened_count"], -item["active_count"], -(item["top_score"] or 0), item["class"]))
+    return {"class_count": len(ordered), "classes": ordered}
+
+
+def preferred_contradiction_classes(contradiction_classes: dict, requested_top: int) -> list[str]:
+    classes = contradiction_classes.get("classes", [])
+    if not classes:
+        return []
+    deepened = [item for item in classes if item.get("deepened_count", 0) > 0]
+    if deepened:
+        limit = max(1, min(requested_top, len(deepened)))
+        return [item["class"] for item in deepened[:limit]]
+    active = [item for item in classes if item.get("active_count", 0) > 0]
+    limit = max(1, min(requested_top, len(active)))
+    return [item["class"] for item in active[:limit]]
+
+
+def filtered_rankings_for_classes(board: dict, rankings: dict, allowed_classes: list[str]) -> dict:
+    if not allowed_classes:
+        return rankings
+    candidate_map = {candidate.get("id"): candidate for candidate in board.get("chain_candidates", [])}
+    allowed = set(allowed_classes)
+    filtered = [
+        item for item in rankings.get("ranked_candidates", [])
+        if contradiction_class_for_candidate(candidate_map.get(item.get("candidate_id"), {})) in allowed
+    ]
+    if not filtered:
+        return rankings
+    for index, item in enumerate(filtered, start=1):
+        item["rank"] = index
+    return {
+        **rankings,
+        "ranked_candidates": filtered,
+        "contradiction_class_filter": allowed_classes,
+    }
+
+
 def wave_budget(branch_families: dict, requested_top: int) -> dict:
     families = branch_families.get("families", [])
     deepening = sum(1 for family in families if family.get("progress_posture") == "deepening")
@@ -282,11 +366,17 @@ def main() -> None:
         )
         current_rankings_payload = load_json(emitted_rankings)
         branch_families_before = branch_family_summary(current_board_payload, current_rankings_payload)
+        contradiction_classes_before = contradiction_class_summary(current_board_payload, current_rankings_payload)
+        preferred_classes = preferred_contradiction_classes(contradiction_classes_before, args.top)
+        filtered_rankings_payload = filtered_rankings_for_classes(current_board_payload, current_rankings_payload, preferred_classes)
+        filtered_rankings_path = wave_dir / "candidate-rankings.filtered.json"
+        write_json(filtered_rankings_path, filtered_rankings_payload)
         current_wave_budget = wave_budget(branch_families_before, args.top)
+        current_wave_budget["preferred_contradiction_classes"] = preferred_classes
 
         scaffold_args = [
             str(emitted_board),
-            str(emitted_rankings),
+            str(filtered_rankings_path),
             "--top",
             str(current_wave_budget["effective_top"]),
             "--output-dir",
@@ -309,6 +399,7 @@ def main() -> None:
                 "wave": wave_index,
                 "fronts": str(emitted_fronts),
                 "rankings": str(emitted_rankings),
+                "filtered_rankings": str(filtered_rankings_path),
                 "proof_manifest": str(manifest_path),
                 "verification_report": None,
                 "submission_bundle_dir": None,
@@ -318,6 +409,8 @@ def main() -> None:
                 "rejected_count": 0,
                 "branch_families_before": branch_families_before,
                 "branch_families_after": branch_families_before,
+                "contradiction_classes_before": contradiction_classes_before,
+                "contradiction_classes_after": contradiction_classes_before,
                 "new_branch_candidates": [],
                 "remaining_branch_attempts": [],
                 "branch_progress": {
@@ -348,6 +441,7 @@ def main() -> None:
         )
         current_board_payload = load_json(emitted_board)
         branch_families_after = branch_family_summary(current_board_payload, current_rankings_payload)
+        contradiction_classes_after = contradiction_class_summary(current_board_payload, current_rankings_payload)
         branch_family_before_map = {item["root_candidate"]: item for item in branch_families_before.get("families", [])}
         new_branch_candidates = []
         for family in branch_families_after.get("families", []):
@@ -374,6 +468,7 @@ def main() -> None:
             "wave": wave_index,
             "fronts": str(emitted_fronts),
             "rankings": str(emitted_rankings),
+            "filtered_rankings": str(filtered_rankings_path),
             "proof_manifest": str(manifest_path),
             "verification_report": str(emitted_verification),
             "submission_bundle_dir": str(emitted_submission_dir),
@@ -383,6 +478,8 @@ def main() -> None:
             "rejected_count": verification.get("rejected_count", 0),
             "branch_families_before": branch_families_before,
             "branch_families_after": branch_families_after,
+            "contradiction_classes_before": contradiction_classes_before,
+            "contradiction_classes_after": contradiction_classes_after,
             "new_branch_candidates": sorted(new_branch_candidates),
             "remaining_branch_attempts": remaining_branch_attempts,
             "branch_progress": branch_progress,
