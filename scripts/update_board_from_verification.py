@@ -54,11 +54,13 @@ VARIANT_BY_STAGE = {
 
 STATE_REACHED_VARIANTS = {
     "accounting-delta-observed": "accounting-assertion-deepening",
+    "accounting-impact-conversion-observed": "accounting-impact-conversion-deepening",
     "accounting-path-executed": "accounting-transition-deepening",
     "oracle-delta-observed": "oracle-assertion-deepening",
     "oracle-impact-conversion-observed": "oracle-impact-conversion-deepening",
     "oracle-update-executed": "oracle-update-deepening",
     "token-mismatch-observed": "token-mismatch-deepening",
+    "token-impact-conversion-observed": "token-impact-conversion-deepening",
     "token-delta-observed": "token-delta-deepening",
     "progress-delta-observed": "liveness-progress-deepening",
     "stuck-state-observed": "liveness-stuck-state-deepening",
@@ -194,6 +196,16 @@ def contradiction_for_rejection(rejection: dict) -> tuple[str, str]:
         return (
             f"contr-proof-ordering-delta-{candidate_id}",
             f"Proof attempt for {candidate_id} observed an ordering-sensitive state delta that is not yet converted into a concrete extraction or user-loss proof.",
+        )
+    if state_reached == "accounting-impact-conversion-observed" or failed_node == "observed-accounting-impact-conversion":
+        return (
+            f"contr-proof-accounting-conversion-{candidate_id}",
+            f"Proof attempt for {candidate_id} converted an accounting delta into a stronger invariant-break or extraction conversion signal that still needs final exploit proof.",
+        )
+    if state_reached == "token-impact-conversion-observed" or failed_node == "observed-token-impact-conversion":
+        return (
+            f"contr-proof-token-conversion-{candidate_id}",
+            f"Proof attempt for {candidate_id} converted a hostile-token mismatch into a stronger accounting or solvency conversion signal that still needs final exploit proof.",
         )
     if state_reached == "oracle-impact-conversion-observed" or failed_node == "observed-oracle-impact-conversion":
         return (
@@ -352,7 +364,18 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
     elif stage == "assertion":
         updated.setdefault("assertion_targets", []).append("tighten end-state assertion around the reached state")
 
-    if evidence.get("kind") == "accounting-observation":
+    if evidence.get("kind") == "accounting-conversion-observation":
+        updated.setdefault("observed_evidence", []).append(evidence)
+        if evidence.get("delta_observed"):
+            updated.setdefault("state_transition_targets", []).append("observed-accounting-conversion-path")
+            updated.setdefault("pressure_signals", []).append("observed-accounting-conversion")
+        if evidence.get("conversion_ready"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed accounting conversion signal")
+            updated.setdefault("pressure_signals", []).append("observed-accounting-impact-conversion")
+            updated.setdefault("pressure_signals", []).append("variant-accounting-conversion")
+        else:
+            updated.setdefault("setup_requirements", []).append("convert the accounting conversion signal into a durable invariant break or extraction proof")
+    elif evidence.get("kind") == "accounting-observation":
         updated.setdefault("observed_evidence", []).append(evidence)
         if evidence.get("action_succeeded"):
             updated.setdefault("state_transition_targets", []).append("observed-accounting-state-delta")
@@ -387,6 +410,17 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
             updated.setdefault("pressure_signals", []).append("variant-oracle-assertion")
         else:
             updated.setdefault("setup_requirements", []).append("convert observed oracle path into measurable downstream impact")
+    elif evidence.get("kind") == "token-conversion-observation":
+        updated.setdefault("observed_evidence", []).append(evidence)
+        if evidence.get("mismatch_observed"):
+            updated.setdefault("state_transition_targets", []).append("observed-token-conversion-path")
+            updated.setdefault("pressure_signals", []).append("observed-token-conversion")
+        if evidence.get("conversion_ready"):
+            updated.setdefault("assertion_targets", []).append("prove exploitability from observed token conversion signal")
+            updated.setdefault("pressure_signals", []).append("observed-token-impact-conversion")
+            updated.setdefault("pressure_signals", []).append("variant-token-conversion")
+        else:
+            updated.setdefault("setup_requirements", []).append("convert the token conversion signal into concrete accounting or solvency proof")
     elif evidence.get("kind") == "token-observation":
         updated.setdefault("observed_evidence", []).append(evidence)
         if evidence.get("transfer_succeeded"):

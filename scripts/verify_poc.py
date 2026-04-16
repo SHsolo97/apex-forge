@@ -23,9 +23,11 @@ PLACEHOLDER_MARKERS = (
 
 
 ACCOUNTING_OBSERVATION_RE = re.compile(r"ApexAccountingObservation\(([^)]*)\)")
+ACCOUNTING_CONVERSION_OBSERVATION_RE = re.compile(r"ApexAccountingConversionObservation\(([^)]*)\)")
 ORACLE_OBSERVATION_RE = re.compile(r"ApexOracleObservation\(([^)]*)\)")
 ORACLE_CONVERSION_OBSERVATION_RE = re.compile(r"ApexOracleConversionObservation\(([^)]*)\)")
 TOKEN_OBSERVATION_RE = re.compile(r"ApexTokenObservation\(([^)]*)\)")
+TOKEN_CONVERSION_OBSERVATION_RE = re.compile(r"ApexTokenConversionObservation\(([^)]*)\)")
 LIVENESS_OBSERVATION_RE = re.compile(r"ApexLivenessObservation\(([^)]*)\)")
 CROSS_CHAIN_OBSERVATION_RE = re.compile(r"ApexCrossChainObservation\(([^)]*)\)")
 CROSS_CHAIN_CONVERSION_OBSERVATION_RE = re.compile(r"ApexCrossChainConversionObservation\(([^)]*)\)")
@@ -35,6 +37,30 @@ MEV_CONVERSION_OBSERVATION_RE = re.compile(r"ApexMevConversionObservation\(([^)]
 
 def parse_execution_evidence(notes: list[str]) -> dict:
     joined = " ".join(notes)
+    match = ACCOUNTING_CONVERSION_OBSERVATION_RE.search(joined)
+    if match:
+        try:
+            values = [int(part.strip()) for part in match.group(1).split(",")]
+        except ValueError:
+            values = []
+        if len(values) == 8:
+            evidence = {
+                "kind": "accounting-conversion-observation",
+                "assets_before": values[0],
+                "assets_after": values[1],
+                "supply_before": values[2],
+                "supply_after": values[3],
+                "attacker_before": values[4],
+                "attacker_after": values[5],
+                "delta_observed": bool(values[6]),
+                "conversion_ready": bool(values[7]),
+            }
+            evidence["observed_deltas"] = {
+                "total_assets": evidence["assets_after"] - evidence["assets_before"],
+                "total_supply": evidence["supply_after"] - evidence["supply_before"],
+                "attacker_balance": evidence["attacker_after"] - evidence["attacker_before"],
+            }
+            return evidence
     match = ACCOUNTING_OBSERVATION_RE.search(joined)
     if match:
         try:
@@ -96,6 +122,27 @@ def parse_execution_evidence(notes: list[str]) -> dict:
             }
             evidence["observed_deltas"] = {
                 "price": evidence["price_after"] - evidence["price_before"],
+            }
+            return evidence
+    match = TOKEN_CONVERSION_OBSERVATION_RE.search(joined)
+    if match:
+        try:
+            values = [int(part.strip()) for part in match.group(1).split(",")]
+        except ValueError:
+            values = []
+        if len(values) == 6:
+            evidence = {
+                "kind": "token-conversion-observation",
+                "sender_before": values[0],
+                "sender_after": values[1],
+                "receiver_before": values[2],
+                "receiver_after": values[3],
+                "mismatch_observed": bool(values[4]),
+                "conversion_ready": bool(values[5]),
+            }
+            evidence["observed_deltas"] = {
+                "sender": evidence["sender_after"] - evidence["sender_before"],
+                "receiver": evidence["receiver_after"] - evidence["receiver_before"],
             }
             return evidence
     match = TOKEN_OBSERVATION_RE.search(joined)
@@ -242,9 +289,11 @@ def execution_signal_category(evidence: dict) -> str:
     kind = evidence.get("kind")
     mapping = {
         "accounting-observation": "economic-state",
+        "accounting-conversion-observation": "economic-conversion",
         "oracle-observation": "oracle-state",
         "oracle-conversion-observation": "oracle-conversion",
         "token-observation": "token-semantics",
+        "token-conversion-observation": "token-conversion",
         "liveness-observation": "liveness-state",
         "cross-chain-observation": "message-validation",
         "cross-chain-conversion-observation": "message-conversion",
@@ -266,6 +315,11 @@ def state_reached_from_evidence(evidence: dict, failure_stage: str) -> str:
         }
         return mapping.get(failure_stage or "unknown", "unknown")
     kind = evidence.get("kind")
+    if kind == "accounting-conversion-observation":
+        if evidence.get("conversion_ready"):
+            return "accounting-impact-conversion-observed"
+        if evidence.get("delta_observed"):
+            return "accounting-delta-observed"
     if kind == "accounting-observation":
         if evidence.get("delta_observed"):
             return "accounting-delta-observed"
@@ -285,6 +339,11 @@ def state_reached_from_evidence(evidence: dict, failure_stage: str) -> str:
             return "oracle-update-executed"
         if evidence.get("read_succeeded"):
             return "oracle-read-established"
+    if kind == "token-conversion-observation":
+        if evidence.get("conversion_ready"):
+            return "token-impact-conversion-observed"
+        if evidence.get("mismatch_observed"):
+            return "token-mismatch-observed"
     if kind == "token-observation":
         if evidence.get("mismatch_observed"):
             return "token-mismatch-observed"
@@ -468,6 +527,10 @@ def classify_result(entry: dict) -> tuple[str, list[str]]:
 
 def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> str:
     evidence = parse_execution_evidence(runtime.get("notes", []) or [])
+    if evidence.get("kind") == "accounting-conversion-observation" and evidence.get("conversion_ready"):
+        return "execution"
+    if evidence.get("kind") == "accounting-conversion-observation" and evidence.get("delta_observed"):
+        return "economics"
     if evidence.get("kind") == "accounting-observation" and (evidence.get("delta_observed") or evidence.get("action_succeeded")):
         return "economics"
     if evidence.get("kind") == "oracle-conversion-observation" and evidence.get("conversion_ready"):
@@ -476,6 +539,10 @@ def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> st
         return "economics"
     if evidence.get("kind") == "oracle-observation" and (evidence.get("delta_observed") or evidence.get("update_succeeded")):
         return "economics"
+    if evidence.get("kind") == "token-conversion-observation" and evidence.get("conversion_ready"):
+        return "execution"
+    if evidence.get("kind") == "token-conversion-observation" and evidence.get("mismatch_observed"):
+        return "execution"
     if evidence.get("kind") == "token-observation" and (evidence.get("delta_observed") or evidence.get("transfer_succeeded")):
         return "execution"
     if evidence.get("kind") == "liveness-observation" and (evidence.get("stuck_observed") or evidence.get("progress_observed") or evidence.get("action_succeeded")):
@@ -586,6 +653,12 @@ def suggested_refinement(stage: str, node: str | None, step_index: int | None) -
 def classify_failure_stage(proof: dict, runtime: dict, blockers: list[str]) -> tuple[str, int | None, str | None]:
     notes = runtime.get("notes", []) or []
     evidence = parse_execution_evidence(notes)
+    if evidence.get("kind") == "accounting-conversion-observation":
+        if evidence.get("conversion_ready"):
+            return "assertion", None, "observed-accounting-impact-conversion"
+        if evidence.get("delta_observed"):
+            return "transition", None, "accounting-conversion-path"
+        return "sequence", 1, "accounting-conversion-path"
     if evidence.get("kind") == "accounting-observation":
         if not evidence.get("action_attempted"):
             return "setup", None, "accounting-harness"
@@ -608,6 +681,12 @@ def classify_failure_stage(proof: dict, runtime: dict, blockers: list[str]) -> t
         if evidence.get("update_succeeded"):
             return "transition", None, "oracle-update-path"
         return "sequence", 1, "oracle-call-path"
+    if evidence.get("kind") == "token-conversion-observation":
+        if evidence.get("conversion_ready"):
+            return "assertion", None, "observed-token-impact-conversion"
+        if evidence.get("mismatch_observed"):
+            return "transition", None, "token-conversion-path"
+        return "sequence", 1, "token-conversion-path"
     if evidence.get("kind") == "token-observation":
         if not evidence.get("transfer_attempted"):
             return "setup", None, "token-balance-read-path"

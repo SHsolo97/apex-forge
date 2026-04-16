@@ -553,7 +553,7 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
         ],
         "transaction_sequence": transaction_sequence,
         "proof_state": "conversion-planned" if conversion_mode else "contradiction-planned",
-        "real_execution_mode": "mev-conversion-observation" if conversion_mode and is_mev_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "oracle-conversion-observation" if conversion_mode and is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "cross-chain-conversion-observation" if conversion_mode and is_cross_chain_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "mev-observation" if is_mev_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "cross-chain-observation" if is_cross_chain_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "liveness-observation" if is_liveness_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder",
+        "real_execution_mode": "mev-conversion-observation" if conversion_mode and is_mev_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "oracle-conversion-observation" if conversion_mode and is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "cross-chain-conversion-observation" if conversion_mode and is_cross_chain_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "token-conversion-observation" if conversion_mode and is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "accounting-conversion-observation" if conversion_mode and is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "oracle-observation" if is_oracle_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "mev-observation" if is_mev_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "cross-chain-observation" if is_cross_chain_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "token-observation" if is_token_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "liveness-observation" if is_liveness_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", ""), "target_contracts": candidate.get("target_contracts", [])}) else "accounting-observation" if is_accounting_candidate({"fronts": ranking.get("fronts", []), "affected_invariants": candidate.get("affected_invariants", []), "target_end_state": candidate.get("target_end_state", ""), "exploit_hypothesis": candidate.get("exploit_hypothesis", ""), "attacker_objective": candidate.get("attacker_objective", "")}) else "planned-placeholder",
         "proof_plan_state": proof_plan_state(candidate, transaction_sequence, success_assertions),
         "project_files": {
             "test_file": str(test_file),
@@ -924,6 +924,15 @@ error ApexTokenObservation(
     uint256 mismatchObserved
 );
 
+error ApexTokenConversionObservation(
+    uint256 senderBefore,
+    uint256 senderAfter,
+    uint256 receiverBefore,
+    uint256 receiverAfter,
+    uint256 mismatchObserved,
+    uint256 conversionReady
+);
+
 struct TokenSnapshot {
     bool readSucceeded;
     uint256 senderBalance;
@@ -1234,7 +1243,33 @@ def render_sequence_functions(manifest_entry: dict) -> str:
     return "\n\n".join(functions)
 
 
-def render_accounting_execution() -> str:
+def render_accounting_execution(manifest_entry: dict) -> str:
+    conversion_mode = manifest_entry.get("real_execution_mode") == "accounting-conversion-observation"
+    if conversion_mode:
+        return '''        if (primaryTarget == address(0)) {
+            revert AssertionFailed("accounting conversion harness requires a bound primary target");
+        }
+
+        AccountingSnapshot memory beforeState = _snapshotAccounting(primaryTarget);
+        (bool actionAttempted, bool actionSucceeded) = _exerciseAccountingPath(primaryTarget);
+        AccountingSnapshot memory afterState = _snapshotAccounting(primaryTarget);
+        bool deltaObserved = _observedAccountingDelta(beforeState, afterState);
+        bool conversionReady = deltaObserved && actionSucceeded;
+
+        if (!actionAttempted) {
+            revert AssertionFailed("accounting conversion harness could not attempt any target action");
+        }
+
+        revert ApexAccountingConversionObservation(
+            beforeState.totalAssets,
+            afterState.totalAssets,
+            beforeState.totalSupply,
+            afterState.totalSupply,
+            beforeState.attackerBalance,
+            afterState.attackerBalance,
+            deltaObserved ? 1 : 0,
+            conversionReady ? 1 : 0
+        );'''
     return '''        if (primaryTarget == address(0)) {
             revert AssertionFailed("accounting harness requires a bound primary target");
         }
@@ -1311,7 +1346,37 @@ def render_oracle_execution(manifest_entry: dict) -> str:
         );'''
 
 
-def render_token_execution() -> str:
+def render_token_execution(manifest_entry: dict) -> str:
+    conversion_mode = manifest_entry.get("real_execution_mode") == "token-conversion-observation"
+    if conversion_mode:
+        return '''        if (primaryTarget == address(0)) {
+            revert AssertionFailed("token conversion harness requires a bound primary target");
+        }
+
+        TokenSnapshot memory beforeState = _snapshotToken(primaryTarget);
+        if (!beforeState.readSucceeded) {
+            revert AssertionFailed("token conversion harness could not read balanceOf state");
+        }
+
+        (bool transferAttempted, bool transferSucceeded) = _exerciseTokenPath(primaryTarget);
+        TokenSnapshot memory afterState = _snapshotToken(primaryTarget);
+        bool senderDelta = beforeState.senderBalance != afterState.senderBalance;
+        bool receiverDelta = beforeState.receiverBalance != afterState.receiverBalance;
+        bool mismatchObserved = senderDelta != receiverDelta;
+        bool conversionReady = mismatchObserved && transferSucceeded;
+
+        if (!transferAttempted) {
+            revert AssertionFailed("token conversion harness could not attempt a token path");
+        }
+
+        revert ApexTokenConversionObservation(
+            beforeState.senderBalance,
+            afterState.senderBalance,
+            beforeState.receiverBalance,
+            afterState.receiverBalance,
+            mismatchObserved ? 1 : 0,
+            conversionReady ? 1 : 0
+        );'''
     return '''        if (primaryTarget == address(0)) {
             revert AssertionFailed("token harness requires a bound primary target");
         }
@@ -1588,11 +1653,11 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     elif cross_chain_candidate:
         execution_block = render_cross_chain_execution(manifest_entry)
     elif token_candidate:
-        execution_block = render_token_execution()
+        execution_block = render_token_execution(manifest_entry)
     elif liveness_candidate:
         execution_block = render_liveness_execution()
     elif accounting_candidate:
-        execution_block = render_accounting_execution()
+        execution_block = render_accounting_execution(manifest_entry)
     else:
         execution_block = sequence_invocations + "\n\n        // Success assertions to replace placeholder logic:\n" + assertion_lines + "\n\n        // Falsification conditions to keep in mind while hardening:\n" + falsification_lines + "\n        revert AssertionFailed(\"assertion placeholder: implement protocol end-state checks\");"
     accounting_helpers = render_accounting_helpers(manifest_entry)
