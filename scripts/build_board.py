@@ -545,6 +545,77 @@ def contradiction_matches(front_name: str, contradictions: list[Contradiction]) 
     return unique(matched)
 
 
+def contradiction_evidence_map(contradictions: list[Contradiction]) -> dict[str, list[str]]:
+    return {item.id: item.evidence[:6] for item in contradictions}
+
+
+def primitive_details(primitives: list[Primitive]) -> dict[str, Primitive]:
+    return {item.id: item for item in primitives}
+
+
+def candidate_objective(front_name: str, target_end_state: str) -> str:
+    return {
+        "accounting and solvency": "Force a value/accounting divergence that survives final state checks.",
+        "oracle and pricing": "Move the protocol onto a dishonest or stale pricing branch before extraction.",
+        "authority and governance": "Cross an authority boundary and land a privileged state transition.",
+        "composability and imported trust": "Exploit an imported assumption the protocol does not truly enforce.",
+        "hostile token semantics": "Inject adversarial token behavior until protocol assumptions fail.",
+        "mev and ordering": "Use public ordering to capture value or force a user-loss branch.",
+        "griefing and liveness": "Reach a user-harming state where normal progress no longer works.",
+        "upgrade and initialization": "Capture durable control through lifecycle or upgrade misuse.",
+        "lifecycle and settlement timing": "Abuse lifecycle timing so a guarded transition becomes unsafe.",
+        "cross-chain messaging": "Inject or replay a cross-domain message that local checks should reject.",
+    }.get(front_name, target_end_state)
+
+
+def state_transition_targets(front_name: str, terrain: dict, target_contracts: list[str]) -> list[str]:
+    domain = terrain_domain(terrain)
+    lifecycle_map = domain.get("lifecycle_map", {})
+    value_flow = domain.get("value_flow", {})
+    targets = []
+    if front_name in {"accounting and solvency", "oracle and pricing", "hostile token semantics"}:
+        targets.extend(value_flow.get("critical_state_transitions", []))
+        targets.extend(terrain["value_system"].get("flows", []))
+    if front_name in {"mev and ordering", "lifecycle and settlement timing", "griefing and liveness"}:
+        targets.extend(lifecycle_map.get("critical_transitions", []))
+        targets.extend(lifecycle_map.get("timing_windows", []))
+    if front_name in {"authority and governance", "upgrade and initialization"}:
+        targets.extend(terrain["authority_system"].get("admin_authorities", []))
+        targets.extend(terrain["authority_system"].get("upgrade_keys", []))
+    if front_name in {"composability and imported trust", "cross-chain messaging"}:
+        targets.extend(domain.get("trust_graph", {}).get("trust_boundaries", []))
+        targets.extend(terrain["integration_surfaces"].get("bridge_dependencies", []))
+    targets.extend(target_contracts)
+    return unique(targets)[:10]
+
+
+def candidate_assertion_targets(target_end_state: str, affected_invariants: list[str], contradiction_ids: list[str]) -> list[str]:
+    assertions = [target_end_state]
+    assertions.extend(f"break {iid}" for iid in affected_invariants)
+    assertions.extend(f"resolve tension from {cid}" for cid in contradiction_ids[:3])
+    return unique(assertions)
+
+
+def candidate_falsification_conditions(front_name: str, contradiction_ids: list[str], prerequisites: list[str]) -> list[str]:
+    conditions = [
+        f"Front {front_name} cannot reach its target end-state after satisfying setup requirements.",
+        "The exploit path requires assumptions that cannot be realized in the target workspace.",
+    ]
+    conditions.extend(f"Contradiction {cid} does not produce an actionable exploit step." for cid in contradiction_ids[:2])
+    conditions.extend(f"Prerequisite remains impossible: {item}" for item in prerequisites[:2])
+    return unique(conditions)
+
+
+def proof_plan_state(front_name: str, contradiction_ids: list[str], target_contracts: list[str], target_end_state: str, prerequisites: list[str], affected_invariants: list[str]) -> dict:
+    return {
+        "variant": "primary",
+        "plan_nodes": ["setup", "trigger", "transition", "assertion"],
+        "sequence_nodes": unique(target_contracts + contradiction_ids)[:8],
+        "assertion_nodes": unique([target_end_state] + affected_invariants)[:6],
+        "falsification_nodes": candidate_falsification_conditions(front_name, contradiction_ids, prerequisites)[:4],
+    }
+
+
 def economic_profile(front_name: str, terrain: dict, contradiction_ids: list[str], target_contracts: list[str]) -> dict:
     signals = terrain_signals(terrain)
     domain = terrain_domain(terrain)
@@ -623,15 +694,18 @@ def economic_profile(front_name: str, terrain: dict, contradiction_ids: list[str
     }
 
 
-def build_chain_candidates(fronts: list[AttackFront], terrain: dict, contradictions: list[Contradiction], invariants: list[Invariant]) -> list[ChainCandidate]:
+def build_chain_candidates(fronts: list[AttackFront], terrain: dict, contradictions: list[Contradiction], invariants: list[Invariant], primitives: list[Primitive]) -> list[ChainCandidate]:
     invariant_ids = {invariant.id for invariant in invariants}
     signals = terrain_signals(terrain)
     domain = terrain_domain(terrain)
+    contradiction_evidence = contradiction_evidence_map(contradictions)
+    primitive_map = primitive_details(primitives)
     candidates = []
     for front in fronts:
         affected_invariants = [iid for iid in FRONT_INVARIANT_HINTS.get(front.name, []) if iid in invariant_ids]
         target_contracts = front_contracts(front.name, terrain)
         contradiction_ids = contradiction_matches(front.name, contradictions)
+        supporting_primitives = [pid for pid in front.candidate_ids if pid in primitive_map]
         pressure_signals = unique(front.candidate_ids + contradiction_ids + signals.get("recommended_biases", []))
         prerequisites = [
             "Terrain-enriched review",
@@ -640,20 +714,27 @@ def build_chain_candidates(fronts: list[AttackFront], terrain: dict, contradicti
         ]
         if signals.get("integration_intensity") in {"medium", "high"} and front.name == "composability and imported trust":
             prerequisites.append("Validate imported trust assumptions against integration graph")
-        if signals.get("timing_sensitivity") in {"medium", "high"} and front.name == "lifecycle and settlement timing":
+        if signals.get("timing_sensitivity") in {"medium", "high"} and front.name in {"lifecycle and settlement timing", "mev and ordering", "griefing and liveness"}:
             prerequisites.append("Reconstruct ordering-sensitive lifecycle window")
-        if signals.get("economic_intensity") in {"medium", "high"} and front.name == "accounting and solvency":
+        if signals.get("economic_intensity") in {"medium", "high"} and front.name in {"accounting and solvency", "oracle and pricing"}:
             prerequisites.append("Estimate capital and accounting pressure requirements")
+        if front.name == "cross-chain messaging":
+            prerequisites.append("Validate message origin and replay assumptions against bridge context")
+        target_end_state = FRONT_END_STATES.get(front.name, f"Reach a credible {front.name} failure end-state.")
         hypotheses_tail = domain.get("critical_end_states", {}).get("impact_notes", [])
         exploit_hypothesis = FRONT_HYPOTHESES.get(front.name, f"Drive pressure through the {front.name} front until a broken protocol claim becomes reachable.")
         if hypotheses_tail:
             exploit_hypothesis = exploit_hypothesis + " " + hypotheses_tail[0]
+        setup_requirements = unique(prerequisites + [f"Clear blocker: {item}" for item in ["Need source-level validation.", "Need target-specific state setup."]])
+        state_targets = state_transition_targets(front.name, terrain, target_contracts)
+        assertion_targets = candidate_assertion_targets(target_end_state, affected_invariants, contradiction_ids)
+        falsification = candidate_falsification_conditions(front.name, contradiction_ids, prerequisites)
         candidates.append(
             ChainCandidate(
                 id=f"candidate-{front.id}",
                 title=f"Exploit hypothesis: {front.name}",
                 involved_primitives=front.candidate_ids,
-                target_end_state=FRONT_END_STATES.get(front.name, f"Reach a credible {front.name} failure end-state."),
+                target_end_state=target_end_state,
                 blocker_assumptions=["Need source-level validation.", "Need target-specific state setup."],
                 execution_medium="foundry",
                 prerequisites=prerequisites,
@@ -663,6 +744,19 @@ def build_chain_candidates(fronts: list[AttackFront], terrain: dict, contradicti
                 exploit_hypothesis=exploit_hypothesis,
                 pressure_signals=pressure_signals,
                 economic_profile=economic_profile(front.name, terrain, contradiction_ids, target_contracts),
+                supporting_contradictions=contradiction_ids,
+                supporting_contradiction_evidence={cid: contradiction_evidence.get(cid, []) for cid in contradiction_ids},
+                supporting_primitives=supporting_primitives,
+                attacker_objective=candidate_objective(front.name, target_end_state),
+                setup_requirements=setup_requirements,
+                state_transition_targets=state_targets,
+                assertion_targets=assertion_targets,
+                falsification_conditions=falsification,
+                candidate_lineage={"root_front": front.name, "variant": "primary", "parent_candidate": None},
+                attempt_history=[],
+                open_blockers=["Need source-level validation.", "Need target-specific state setup."],
+                resolved_blockers=[],
+                proof_plan_state=proof_plan_state(front.name, contradiction_ids, target_contracts, target_end_state, prerequisites, affected_invariants),
             )
         )
     return candidates
@@ -673,9 +767,14 @@ def build_proof_queue(candidates: list[ChainCandidate]) -> list[ProofTarget]:
         ProofTarget(
             candidate_id=candidate.id,
             scaffold_status="pending",
-            environment_setup=["Foundry harness", "State preconditions captured from target workspace"],
-            success_assertions=[candidate.target_end_state],
-            blocking_gaps=candidate.blocker_assumptions,
+            environment_setup=unique(["Foundry harness", "State preconditions captured from target workspace"] + candidate.setup_requirements),
+            success_assertions=unique([candidate.target_end_state] + candidate.assertion_targets),
+            blocking_gaps=candidate.open_blockers or candidate.blocker_assumptions,
+            plan_nodes=candidate.proof_plan_state.get("plan_nodes", []),
+            sequence_nodes=candidate.proof_plan_state.get("sequence_nodes", []),
+            assertion_nodes=candidate.proof_plan_state.get("assertion_nodes", []),
+            failure_history=candidate.attempt_history,
+            current_variant=candidate.candidate_lineage.get("variant", "primary"),
         )
         for candidate in candidates
     ]
@@ -692,7 +791,7 @@ def main() -> None:
     primitives = build_primitives(terrain)
     contradictions = build_contradictions(terrain)
     fronts = build_fronts(primitives)
-    candidates = build_chain_candidates(fronts, terrain, contradictions, invariants)
+    candidates = build_chain_candidates(fronts, terrain, contradictions, invariants, primitives)
 
     board = BoardReport(
         protocol_claims=claims,

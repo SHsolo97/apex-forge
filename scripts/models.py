@@ -154,6 +154,19 @@ class ChainCandidate:
     exploit_hypothesis: str = ""
     pressure_signals: list[str] = field(default_factory=list)
     economic_profile: dict[str, Any] = field(default_factory=dict)
+    supporting_contradictions: list[str] = field(default_factory=list)
+    supporting_contradiction_evidence: dict[str, list[str]] = field(default_factory=dict)
+    supporting_primitives: list[str] = field(default_factory=list)
+    attacker_objective: str = ""
+    setup_requirements: list[str] = field(default_factory=list)
+    state_transition_targets: list[str] = field(default_factory=list)
+    assertion_targets: list[str] = field(default_factory=list)
+    falsification_conditions: list[str] = field(default_factory=list)
+    candidate_lineage: dict[str, Any] = field(default_factory=dict)
+    attempt_history: list[dict[str, Any]] = field(default_factory=list)
+    open_blockers: list[str] = field(default_factory=list)
+    resolved_blockers: list[str] = field(default_factory=list)
+    proof_plan_state: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -163,6 +176,11 @@ class ProofTarget:
     environment_setup: list[str]
     success_assertions: list[str]
     blocking_gaps: list[str]
+    plan_nodes: list[str] = field(default_factory=list)
+    sequence_nodes: list[str] = field(default_factory=list)
+    assertion_nodes: list[str] = field(default_factory=list)
+    failure_history: list[dict[str, Any]] = field(default_factory=list)
+    current_variant: str = "primary"
 
 
 @dataclass
