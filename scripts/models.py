@@ -153,6 +153,7 @@ class ChainCandidate:
     target_contracts: list[str] = field(default_factory=list)
     exploit_hypothesis: str = ""
     pressure_signals: list[str] = field(default_factory=list)
+    economic_profile: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

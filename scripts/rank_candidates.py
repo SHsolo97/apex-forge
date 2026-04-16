@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rank board candidates by end-state quality, contradiction pressure, and proof distance."""
+"""Rank board candidates by end-state quality, contradiction pressure, proof distance, and economic feasibility."""
 
 from __future__ import annotations
 
@@ -19,6 +19,12 @@ END_STATE_WEIGHTS = {
     "implementation takeover": 18,
     "permanent compromise": 18,
     "liveness": 10,
+}
+
+BAND_SCORES = {
+    "low": 1,
+    "medium": 2,
+    "high": 3,
 }
 
 
@@ -88,6 +94,33 @@ def end_state_score(candidate: dict, primitive_front_map: dict[str, dict]) -> in
     return score or 8
 
 
+def economic_pressure(candidate: dict) -> tuple[int, dict]:
+    profile = candidate.get("economic_profile", {}) or {}
+    capital_score = BAND_SCORES.get(profile.get("capital_intensity", "low"), 1)
+    liquidity_score = BAND_SCORES.get(profile.get("liquidity_dependency", "low"), 1)
+    manipulation_score = BAND_SCORES.get(profile.get("manipulation_surface", "low"), 1)
+    timing_score = BAND_SCORES.get(profile.get("timing_dependency", "low"), 1)
+    feasibility = int(profile.get("feasibility", 3) or 3)
+
+    realism_bonus = 0
+    realism_bonus += (4 - capital_score) * 2
+    realism_bonus += (4 - liquidity_score)
+    realism_bonus += manipulation_score * 2
+    realism_bonus += max(feasibility - 3, 0) * 2
+    realism_bonus -= max(capital_score - 2, 0) * 2
+    realism_bonus -= max(liquidity_score - 2, 0)
+    realism_bonus -= max(timing_score - 2, 0)
+
+    return realism_bonus, {
+        "capital_intensity": profile.get("capital_intensity", "low"),
+        "liquidity_dependency": profile.get("liquidity_dependency", "low"),
+        "manipulation_surface": profile.get("manipulation_surface", "low"),
+        "timing_dependency": profile.get("timing_dependency", "low"),
+        "feasibility": feasibility,
+        "economic_realism_bonus": realism_bonus,
+    }
+
+
 def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contradiction_lookup: set[str]) -> tuple[int, dict]:
     priorities = []
     contradiction_pressure = 0
@@ -110,6 +143,7 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
     invariant_pressure = len(candidate.get("affected_invariants", []))
     contract_pressure = len(candidate.get("target_contracts", []))
     end_state_pressure = end_state_score(candidate, primitive_front_map)
+    economic_bonus, economic_reasoning = economic_pressure(candidate)
 
     score = 100
     score -= front_priority * 10
@@ -120,6 +154,7 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
     score += min(contract_pressure, 3) * 2
     score += min(signal_pressure, 4) * 2
     score += min(terrain_context_pressure, 3)
+    score += economic_bonus
     score -= blocker_penalty * 4
     score -= prereq_penalty * 2
 
@@ -133,6 +168,7 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
         "contract_pressure": contract_pressure,
         "signal_pressure": signal_pressure,
         "fronts": sorted(set(front_names)),
+        "economic": economic_reasoning,
     }
 
 
@@ -153,6 +189,7 @@ def rank_candidates(board: dict, fronts_payload: dict) -> dict:
                 "fronts": reasoning["fronts"],
                 "target_end_state": candidate.get("target_end_state", ""),
                 "exploit_hypothesis": candidate.get("exploit_hypothesis", ""),
+                "economic_profile": candidate.get("economic_profile", {}),
                 "reasoning": reasoning,
             }
         )

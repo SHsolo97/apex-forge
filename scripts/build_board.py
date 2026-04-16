@@ -390,6 +390,84 @@ def contradiction_matches(front_name: str, contradictions: list[Contradiction]) 
     return unique(matched)
 
 
+def economic_profile(front_name: str, terrain: dict, contradiction_ids: list[str], target_contracts: list[str]) -> dict:
+    signals = terrain_signals(terrain)
+    domain = terrain_domain(terrain)
+    value_flow = domain.get("value_flow", {})
+    lifecycle_map = domain.get("lifecycle_map", {})
+    trust_graph = domain.get("trust_graph", {})
+    capital_terms = 0
+    liquidity_terms = 0
+    manipulation_terms = 0
+    timing_terms = 0
+
+    if front_name == "accounting and solvency":
+        capital_terms += len(terrain["value_system"].get("flows", []))
+        capital_terms += len(value_flow.get("stores_of_value", []))
+        liquidity_terms += len(terrain["value_system"].get("insolvency_surfaces", []))
+        liquidity_terms += len(value_flow.get("accounting_pressure_points", []))
+    if front_name == "composability and imported trust":
+        manipulation_terms += len(terrain["integration_surfaces"].get("oracle_dependencies", []))
+        manipulation_terms += len(terrain["integration_surfaces"].get("dex_dependencies", []))
+        liquidity_terms += len(trust_graph.get("external_dependencies", []))
+    if front_name == "lifecycle and settlement timing":
+        timing_terms += len(lifecycle_map.get("timing_windows", []))
+        timing_terms += len(terrain["time_and_ordering"].get("queue_processing", []))
+        timing_terms += len(terrain["time_and_ordering"].get("delayed_settlement", []))
+    if front_name == "authority and governance":
+        capital_terms = max(capital_terms - 1, 0)
+    if front_name == "upgrade and initialization":
+        capital_terms = max(capital_terms - 1, 0)
+
+    contradictions_bonus = len(contradiction_ids)
+    target_bonus = min(len(target_contracts), 3)
+
+    capital_score = capital_terms + contradictions_bonus
+    liquidity_score = liquidity_terms + contradictions_bonus
+    manipulation_score = manipulation_terms + contradictions_bonus
+    timing_score = timing_terms + contradictions_bonus
+
+    runtime_economic = signals.get("economic_intensity", "low")
+    runtime_timing = signals.get("timing_sensitivity", "low")
+    integration_intensity = signals.get("integration_intensity", "low")
+
+    feasibility = 6
+    if runtime_economic == "high" and front_name in {"accounting and solvency", "composability and imported trust"}:
+        feasibility -= 2
+    elif runtime_economic == "medium" and front_name in {"accounting and solvency", "composability and imported trust"}:
+        feasibility -= 1
+    if runtime_timing == "high" and front_name == "lifecycle and settlement timing":
+        feasibility -= 2
+    elif runtime_timing == "medium" and front_name == "lifecycle and settlement timing":
+        feasibility -= 1
+    if integration_intensity == "high" and front_name == "composability and imported trust":
+        feasibility -= 1
+    feasibility += target_bonus
+    feasibility = max(1, min(feasibility, 9))
+
+    def band(score: int) -> str:
+        if score >= 6:
+            return "high"
+        if score >= 3:
+            return "medium"
+        return "low"
+
+    return {
+        "capital_intensity": band(capital_score),
+        "liquidity_dependency": band(liquidity_score),
+        "manipulation_surface": band(manipulation_score),
+        "timing_dependency": band(timing_score),
+        "feasibility": feasibility,
+        "evidence": unique(
+            terrain["value_system"].get("flows", [])
+            + terrain["value_system"].get("insolvency_surfaces", [])
+            + terrain["integration_surfaces"].get("oracle_dependencies", [])
+            + lifecycle_map.get("timing_windows", [])
+            + target_contracts
+        )[:10],
+    }
+
+
 def build_chain_candidates(fronts: list[AttackFront], terrain: dict, contradictions: list[Contradiction], invariants: list[Invariant]) -> list[ChainCandidate]:
     invariant_ids = {invariant.id for invariant in invariants}
     signals = terrain_signals(terrain)
@@ -429,6 +507,7 @@ def build_chain_candidates(fronts: list[AttackFront], terrain: dict, contradicti
                 target_contracts=target_contracts,
                 exploit_hypothesis=exploit_hypothesis,
                 pressure_signals=pressure_signals,
+                economic_profile=economic_profile(front.name, terrain, contradiction_ids, target_contracts),
             )
         )
     return candidates
