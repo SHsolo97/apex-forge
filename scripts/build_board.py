@@ -20,6 +20,39 @@ from models import (
 )
 
 
+FRONT_PRIORITY_ORDER = [
+    "accounting and solvency",
+    "authority and governance",
+    "composability and imported trust",
+    "upgrade and initialization",
+    "lifecycle and settlement timing",
+]
+
+FRONT_END_STATES = {
+    "accounting and solvency": "Reach insolvency, unfair extraction, or redemption breakage through accounting drift.",
+    "authority and governance": "Reach unauthorized control, treasury loss, or governance capture.",
+    "composability and imported trust": "Break a local invariant through imported trust or adversarial composition.",
+    "upgrade and initialization": "Take over upgrade or initialization paths to gain durable protocol control.",
+    "lifecycle and settlement timing": "Abuse timing, settlement, or queue sequencing to break value or liveness guarantees.",
+}
+
+FRONT_HYPOTHESES = {
+    "accounting and solvency": "Combine value-moving flows with accounting-sensitive surfaces until share, asset, or settlement assumptions break.",
+    "authority and governance": "Use privileged transitions, emergency powers, or weak governance routing to cross a trust boundary that should hold.",
+    "composability and imported trust": "Import an external assumption the protocol does not truly enforce, then shape execution around that gap.",
+    "upgrade and initialization": "Use upgradeable or initializable surfaces to bypass intended lifecycle or authority constraints.",
+    "lifecycle and settlement timing": "Exploit delayed settlement, queue timing, or lifecycle sequencing to reach an otherwise blocked end-state.",
+}
+
+FRONT_INVARIANT_HINTS = {
+    "accounting and solvency": ["inv-accounting"],
+    "authority and governance": ["inv-authority"],
+    "composability and imported trust": ["inv-integrations"],
+    "upgrade and initialization": ["inv-authority"],
+    "lifecycle and settlement timing": ["inv-accounting", "inv-integrations"],
+}
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("terrain", help="Path to terrain.json emitted by map_terrain.py.")
@@ -46,6 +79,11 @@ def build_claims(terrain: dict) -> list[ProtocolClaim]:
             id="claim-integrations",
             statement="Imported trust from integrations does not violate local assumptions.",
             evidence=sum(terrain["integration_surfaces"].values(), []),
+        ),
+        ProtocolClaim(
+            id="claim-lifecycle",
+            statement="Timing, settlement, and queue transitions preserve value and liveness assumptions.",
+            evidence=terrain["time_and_ordering"]["delayed_settlement"] + terrain["time_and_ordering"]["queue_processing"],
         ),
     ]
     return [claim for claim in claims if claim.evidence]
@@ -79,6 +117,15 @@ def build_invariants(claims: list[ProtocolClaim], terrain: dict) -> list[Invaria
                 category="integration",
                 statement="External dependencies cannot break local safety assumptions.",
                 backing_claims=sorted(claim_ids & {"claim-integrations"}),
+            )
+        )
+    if terrain["time_and_ordering"]["delayed_settlement"] or terrain["time_and_ordering"]["queue_processing"]:
+        invariants.append(
+            Invariant(
+                id="inv-lifecycle",
+                category="lifecycle",
+                statement="Settlement, queues, and timing-sensitive transitions preserve value and liveness guarantees.",
+                backing_claims=sorted(claim_ids & {"claim-lifecycle", "claim-solvency"}),
             )
         )
     return invariants
@@ -128,6 +175,16 @@ def build_primitives(terrain: dict) -> list[Primitive]:
                     chain_potential="accounting and solvency",
                 )
             )
+        if "settlement flow" in contract["value_responsibilities"] or "queue state" in contract["state_responsibilities"]:
+            primitives.append(
+                Primitive(
+                    id=f"primitive-lifecycle-{contract['name'].lower()}",
+                    source_location=contract_path,
+                    condition="Timing-sensitive settlement or queue surface detected.",
+                    why_it_matters="Lifecycle sequencing can unlock state or value transitions that look safe locally.",
+                    chain_potential="lifecycle and settlement timing",
+                )
+            )
     return primitives
 
 
@@ -149,18 +206,36 @@ def build_contradictions(terrain: dict) -> list[Contradiction]:
                 evidence=terrain["value_system"]["insolvency_surfaces"] + terrain["integration_surfaces"]["oracle_dependencies"],
             )
         )
+    if terrain["integration_surfaces"]["callback_surfaces"] and terrain["value_system"]["flows"]:
+        contradictions.append(
+            Contradiction(
+                id="contr-callback-value-coupling",
+                tension="Value-moving flows coexist with callback-capable external surfaces.",
+                evidence=terrain["integration_surfaces"]["callback_surfaces"] + terrain["value_system"]["insolvency_surfaces"],
+            )
+        )
+    if terrain["time_and_ordering"]["delayed_settlement"] and terrain["value_system"]["insolvency_surfaces"]:
+        contradictions.append(
+            Contradiction(
+                id="contr-delayed-settlement-value-pressure",
+                tension="Delayed settlement overlaps with insolvency-sensitive value flows.",
+                evidence=terrain["time_and_ordering"]["delayed_settlement"] + terrain["value_system"]["insolvency_surfaces"],
+            )
+        )
+    if terrain["authority_system"]["emergency_powers"] and not terrain["authority_system"]["governance_authorities"]:
+        contradictions.append(
+            Contradiction(
+                id="contr-emergency-without-governance",
+                tension="Emergency powers exist without a visible governance lane to constrain them.",
+                evidence=terrain["authority_system"]["emergency_powers"],
+            )
+        )
     return contradictions
 
 
 def build_fronts(primitives: list[Primitive]) -> list[AttackFront]:
-    front_order = [
-        "accounting and solvency",
-        "authority and governance",
-        "composability and imported trust",
-        "upgrade and initialization",
-    ]
     fronts = []
-    for index, name in enumerate(front_order, start=1):
+    for index, name in enumerate(FRONT_PRIORITY_ORDER, start=1):
         candidate_ids = [primitive.id for primitive in primitives if primitive.chain_potential == name]
         if not candidate_ids:
             continue
@@ -169,27 +244,55 @@ def build_fronts(primitives: list[Primitive]) -> list[AttackFront]:
                 id=f"front-{index}",
                 name=name,
                 priority=index,
-                rationale="Ranked from doctrine-native Web3 fronts surfaced by terrain-derived primitives.",
+                rationale="Ranked from doctrine-native Web3 fronts surfaced by terrain-derived primitives and contradiction pressure.",
                 candidate_ids=candidate_ids,
             )
         )
     return fronts
 
 
-def build_chain_candidates(fronts: list[AttackFront]) -> list[ChainCandidate]:
-    return [
-        ChainCandidate(
-            id=f"candidate-{front.id}",
-            title=f"Probe {front.name}",
-            involved_primitives=front.candidate_ids,
-            target_end_state=f"Demonstrate a credible {front.name} failure path.",
-            blocker_assumptions=["Need source-level validation and target-specific state setup."],
-            execution_medium="foundry",
-            prerequisites=["Terrain-enriched review", "Board-guided target setup"],
-            maturity="plausible",
+def front_contracts(front_name: str, terrain: dict) -> list[str]:
+    if front_name == "accounting and solvency":
+        return sorted(set(terrain["value_system"]["insolvency_surfaces"] + terrain["value_system"]["accounting_units"]))
+    if front_name == "authority and governance":
+        return sorted(set(terrain["authority_system"]["admin_authorities"] + terrain["authority_system"]["upgrade_keys"]))
+    if front_name == "composability and imported trust":
+        contracts = []
+        for key in terrain["integration_surfaces"]:
+            contracts.extend(terrain["integration_surfaces"][key])
+        return sorted(set(contracts))
+    if front_name == "upgrade and initialization":
+        return sorted(set(terrain["authority_system"]["upgrade_keys"]))
+    if front_name == "lifecycle and settlement timing":
+        return sorted(set(terrain["time_and_ordering"]["delayed_settlement"] + terrain["time_and_ordering"]["queue_processing"]))
+    return []
+
+
+def build_chain_candidates(fronts: list[AttackFront], terrain: dict, contradictions: list[Contradiction], invariants: list[Invariant]) -> list[ChainCandidate]:
+    invariant_ids = {invariant.id for invariant in invariants}
+    contradiction_text = {item["id"] if isinstance(item, dict) else item.id for item in contradictions}
+    candidates = []
+    for front in fronts:
+        affected_invariants = [iid for iid in FRONT_INVARIANT_HINTS.get(front.name, []) if iid in invariant_ids]
+        target_contracts = front_contracts(front.name, terrain)
+        pressure_signals = sorted(set(front.candidate_ids + [cid for cid in contradiction_text if front.name.split()[0] in cid or front.name.split()[-1] in cid]))
+        candidates.append(
+            ChainCandidate(
+                id=f"candidate-{front.id}",
+                title=f"Exploit hypothesis: {front.name}",
+                involved_primitives=front.candidate_ids,
+                target_end_state=FRONT_END_STATES.get(front.name, f"Reach a credible {front.name} failure end-state."),
+                blocker_assumptions=["Need source-level validation.", "Need target-specific state setup."],
+                execution_medium="foundry",
+                prerequisites=["Terrain-enriched review", "Board-guided target setup", "Trace the critical transition sequence"],
+                maturity="plausible",
+                affected_invariants=affected_invariants,
+                target_contracts=target_contracts,
+                exploit_hypothesis=FRONT_HYPOTHESES.get(front.name, f"Drive pressure through the {front.name} front until a broken protocol claim becomes reachable."),
+                pressure_signals=pressure_signals,
+            )
         )
-        for front in fronts
-    ]
+    return candidates
 
 
 def build_proof_queue(candidates: list[ChainCandidate]) -> list[ProofTarget]:
@@ -216,7 +319,7 @@ def main() -> None:
     primitives = build_primitives(terrain)
     contradictions = build_contradictions(terrain)
     fronts = build_fronts(primitives)
-    candidates = build_chain_candidates(fronts)
+    candidates = build_chain_candidates(fronts, terrain, contradictions, invariants)
 
     board = BoardReport(
         protocol_claims=claims,

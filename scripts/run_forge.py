@@ -95,6 +95,13 @@ def main() -> None:
     if results_path:
         verification_args.extend(["--results", str(results_path)])
     emitted_verification = run_script(scripts_dir / "verify_poc.py", *verification_args)
+    emitted_board = run_script(
+        scripts_dir / "update_board_from_verification.py",
+        str(emitted_board),
+        str(emitted_verification),
+        "--output",
+        str(board_path),
+    )
     emitted_submission_dir = run_script(
         scripts_dir / "generate_submission_bundle.py",
         str(emitted_verification),

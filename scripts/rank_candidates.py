@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rank board candidates by front priority, contradiction pressure, and blocker load."""
+"""Rank board candidates by end-state quality, contradiction pressure, and proof distance."""
 
 from __future__ import annotations
 
@@ -8,6 +8,18 @@ import json
 from pathlib import Path
 
 from models import write_json
+
+
+END_STATE_WEIGHTS = {
+    "insolvency": 18,
+    "unfair extraction": 16,
+    "treasury loss": 18,
+    "governance capture": 17,
+    "unauthorized control": 16,
+    "implementation takeover": 18,
+    "permanent compromise": 18,
+    "liveness": 10,
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -40,6 +52,8 @@ def front_priority_map(fronts_payload: dict, board: dict) -> dict[str, dict]:
                 "front_name": front["name"],
                 "priority": front["priority"],
                 "contradiction_count": len(front.get("supporting_contradictions", [])),
+                "target_end_states": front.get("target_end_states", []),
+                "terrain_context_count": len(front.get("terrain_context", [])),
             }
     return result
 
@@ -56,42 +70,79 @@ def maturity_score(maturity: str) -> int:
     }.get(maturity, 1)
 
 
-def score_candidate(candidate: dict, primitive_front_map: dict[str, dict]) -> tuple[int, dict]:
+def end_state_score(candidate: dict, primitive_front_map: dict[str, dict]) -> int:
+    text = candidate.get("target_end_state", "").lower()
+    score = 0
+    for marker, weight in END_STATE_WEIGHTS.items():
+        if marker in text:
+            score = max(score, weight)
+    if score:
+        return score
+    inferred = []
+    for primitive_id in candidate.get("involved_primitives", []):
+        inferred.extend(primitive_front_map.get(primitive_id, {}).get("target_end_states", []))
+    inferred_text = " ".join(inferred).lower()
+    for marker, weight in END_STATE_WEIGHTS.items():
+        if marker in inferred_text:
+            score = max(score, weight)
+    return score or 8
+
+
+def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contradiction_lookup: set[str]) -> tuple[int, dict]:
     priorities = []
     contradiction_pressure = 0
     front_names = []
+    terrain_context_pressure = 0
     for primitive_id in candidate.get("involved_primitives", []):
         info = primitive_front_map.get(primitive_id)
         if not info:
             continue
         priorities.append(info["priority"])
         contradiction_pressure = max(contradiction_pressure, info["contradiction_count"])
+        terrain_context_pressure = max(terrain_context_pressure, info.get("terrain_context_count", 0))
         front_names.append(info["front_name"])
 
+    signal_pressure = len(candidate.get("pressure_signals", []))
+    contradiction_pressure = max(contradiction_pressure, len(contradiction_lookup & set(candidate.get("pressure_signals", []))))
     front_priority = min(priorities) if priorities else 99
     blocker_penalty = len(candidate.get("blocker_assumptions", []))
     prereq_penalty = len(candidate.get("prerequisites", []))
+    invariant_pressure = len(candidate.get("affected_invariants", []))
+    contract_pressure = len(candidate.get("target_contracts", []))
+    end_state_pressure = end_state_score(candidate, primitive_front_map)
+
     score = 100
     score -= front_priority * 10
-    score += contradiction_pressure * 8
+    score += contradiction_pressure * 10
+    score += end_state_pressure
     score += maturity_score(candidate.get("maturity", "")) * 5
+    score += invariant_pressure * 4
+    score += min(contract_pressure, 3) * 2
+    score += min(signal_pressure, 4) * 2
+    score += min(terrain_context_pressure, 3)
     score -= blocker_penalty * 4
     score -= prereq_penalty * 2
 
     return score, {
         "front_priority": front_priority,
         "contradiction_pressure": contradiction_pressure,
+        "end_state_pressure": end_state_pressure,
         "blocker_penalty": blocker_penalty,
         "prerequisite_penalty": prereq_penalty,
+        "invariant_pressure": invariant_pressure,
+        "contract_pressure": contract_pressure,
+        "signal_pressure": signal_pressure,
         "fronts": sorted(set(front_names)),
     }
 
 
 def rank_candidates(board: dict, fronts_payload: dict) -> dict:
     primitive_front_map = front_priority_map(fronts_payload, board)
+    contradiction_lookup = {item["id"] for item in board.get("contradictions", [])}
     ranked = []
+    candidate_map = {candidate["id"]: candidate for candidate in board.get("chain_candidates", [])}
     for candidate in board.get("chain_candidates", []):
-        score, reasoning = score_candidate(candidate, primitive_front_map)
+        score, reasoning = score_candidate(candidate, primitive_front_map, contradiction_lookup)
         ranked.append(
             {
                 "candidate_id": candidate["id"],
@@ -100,6 +151,8 @@ def rank_candidates(board: dict, fronts_payload: dict) -> dict:
                 "maturity": candidate.get("maturity", "unknown"),
                 "execution_medium": candidate.get("execution_medium", "unknown"),
                 "fronts": reasoning["fronts"],
+                "target_end_state": candidate.get("target_end_state", ""),
+                "exploit_hypothesis": candidate.get("exploit_hypothesis", ""),
                 "reasoning": reasoning,
             }
         )
@@ -107,11 +160,14 @@ def rank_candidates(board: dict, fronts_payload: dict) -> dict:
     ranked.sort(key=lambda item: (-item["score"], item["candidate_id"]))
     for index, item in enumerate(ranked, start=1):
         item["rank"] = index
+        candidate = candidate_map[item["candidate_id"]]
+        item["why_now"] = f"Rank {index}: {candidate.get('exploit_hypothesis', 'Pressure this candidate next.')}"
 
     return {
         "candidate_count": len(ranked),
         "ranked_candidates": ranked,
     }
+
 
 def main() -> None:
     args = parse_args()
@@ -123,6 +179,7 @@ def main() -> None:
     fronts_payload = load_json(fronts_path)
     write_json(output, rank_candidates(board, fronts_payload))
     print(output)
+
 
 if __name__ == "__main__":
     main()

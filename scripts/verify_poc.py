@@ -82,7 +82,7 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
         submission = {
             "verified_proof_id": proof["candidate_id"],
             "impact_statement": proof.get("target_end_state", ""),
-            "affected_invariants": proof.get("fronts", []),
+            "affected_invariants": proof.get("affected_invariants", []),
             "reproduction_summary": f"Run {test_file} and confirm the recorded success assertions.",
         }
     elif status == "rejected":

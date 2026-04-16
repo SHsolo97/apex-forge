@@ -149,6 +149,10 @@ class ChainCandidate:
     execution_medium: str
     prerequisites: list[str]
     maturity: str
+    affected_invariants: list[str] = field(default_factory=list)
+    target_contracts: list[str] = field(default_factory=list)
+    exploit_hypothesis: str = ""
+    pressure_signals: list[str] = field(default_factory=list)
 
 
 @dataclass
