@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Verify proof manifests against runtime results and emit verification JSON."""
+"""Verify proof manifests against runtime results or direct Foundry execution and emit verification JSON."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 from models import write_json
@@ -12,6 +14,10 @@ from models import write_json
 
 PASS_STATES = {"passed", "pass", "verified", "ok", "success"}
 FAIL_STATES = {"failed", "fail", "rejected", "error", "timeout"}
+PLACEHOLDER_MARKERS = (
+    "proof scaffold placeholder",
+    "implement exploit sequence",
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -20,6 +26,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--results",
         help="Optional runtime results JSON. Expected shape: {\"results\": [{...}]} or {\"candidate-id\": {...}}.",
+    )
+    parser.add_argument(
+        "--execute-foundry",
+        action="store_true",
+        help="Execute generated proof contracts with forge test when no external result is present.",
     )
     parser.add_argument(
         "--output",
@@ -81,6 +92,61 @@ def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> st
     return "general"
 
 
+def is_placeholder_failure(notes: list[str]) -> bool:
+    lowered = " ".join(notes).lower()
+    return any(marker in lowered for marker in PLACEHOLDER_MARKERS)
+
+
+def execute_foundry_for_proof(proof: dict, manifest: dict) -> dict:
+    forge = shutil.which("forge")
+    if not forge:
+        return {
+            "candidate_id": proof["candidate_id"],
+            "status": "unverified",
+            "blocking_gaps": ["forge executable not found"],
+            "notes": ["direct Foundry execution was requested but forge is unavailable"],
+        }
+
+    project_root = Path(manifest.get("project_root", Path(proof.get("project_root", ".")))).resolve()
+    command = [forge, "test", "--root", str(project_root), "--match-contract", proof["test_contract"], "-vv"]
+    completed = subprocess.run(command, capture_output=True, text=True)
+    combined = ((completed.stdout or "") + "\n" + (completed.stderr or "")).strip()
+    notes = [line.strip() for line in combined.splitlines() if line.strip()][-12:]
+
+    if completed.returncode == 0:
+        return {
+            "candidate_id": proof["candidate_id"],
+            "status": "passed",
+            "verifier": "forge-test",
+            "artifact_path": proof.get("test_file", ""),
+            "notes": ["direct Foundry execution passed"],
+        }
+
+    if is_placeholder_failure(notes):
+        return {
+            "candidate_id": proof["candidate_id"],
+            "status": "unverified",
+            "verifier": "forge-test",
+            "artifact_path": proof.get("test_file", ""),
+            "blocking_gaps": ["proof scaffold remains a placeholder"],
+            "notes": notes or ["generated proof scaffold still contains the placeholder assertion"],
+        }
+
+    blocker = "forge test execution failed"
+    if any("assert" in line.lower() for line in notes):
+        blocker = "proof assertions did not hold during execution"
+    elif any("revert" in line.lower() for line in notes):
+        blocker = "exploit path reverted during execution"
+    return {
+        "candidate_id": proof["candidate_id"],
+        "status": "failed",
+        "verifier": "forge-test",
+        "artifact_path": proof.get("test_file", ""),
+        "blocking_gaps": [blocker],
+        "notes": notes or ["forge test returned non-zero exit status"],
+    }
+
+
 def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | None, dict | None, dict | None]:
     runtime = runtime or {}
     status, blockers = classify_result(runtime)
@@ -131,13 +197,16 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
     return verified, rejected, submission
 
 
-def verify_manifest(manifest: dict, runtime_results: dict[str, dict]) -> dict:
+def verify_manifest(manifest: dict, runtime_results: dict[str, dict], execute_foundry: bool) -> dict:
     verified_proofs = []
     rejected_proofs = []
     submission_queue = []
 
     for proof in manifest.get("proofs", []):
-        verified, rejected, submission = summarize_verification(proof, runtime_results.get(proof["candidate_id"]))
+        runtime = runtime_results.get(proof["candidate_id"])
+        if runtime is None and execute_foundry:
+            runtime = execute_foundry_for_proof(proof, manifest)
+        verified, rejected, submission = summarize_verification(proof, runtime)
         if verified:
             verified_proofs.append(verified)
         if rejected:
@@ -163,7 +232,7 @@ def main() -> None:
 
     manifest = load_json(manifest_path)
     runtime_results = normalize_results(load_json(results_path))
-    write_json(output, verify_manifest(manifest, runtime_results))
+    write_json(output, verify_manifest(manifest, runtime_results, args.execute_foundry))
     print(output)
 
 

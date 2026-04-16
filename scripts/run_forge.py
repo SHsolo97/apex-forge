@@ -94,6 +94,8 @@ def main() -> None:
     verification_args = [str(manifest_path), "--output", str(emitted_proof_dir / "verification-report.json")]
     if results_path:
         verification_args.extend(["--results", str(results_path)])
+    else:
+        verification_args.append("--execute-foundry")
     emitted_verification = run_script(scripts_dir / "verify_poc.py", *verification_args)
     emitted_board = run_script(
         scripts_dir / "update_board_from_verification.py",
