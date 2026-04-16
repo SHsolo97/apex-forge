@@ -131,18 +131,23 @@ def lineage_entries(candidate: dict) -> list[dict]:
     return lineage.get("lineage", []) or []
 
 
-def branch_metrics(board: dict) -> tuple[dict[str, int], dict[str, int]]:
+def branch_metrics(board: dict) -> tuple[dict[str, int], dict[str, int], dict[str, dict]]:
     family_sizes = {}
     family_active = {}
+    family_progress = {}
     for candidate in board.get("chain_candidates", []):
         root = branch_root(candidate)
         family_sizes[root] = family_sizes.get(root, 0) + 1
         if candidate.get("maturity") not in {"blocked", "verified", "falsified"}:
             family_active[root] = family_active.get(root, 0) + 1
-    return family_sizes, family_active
+        progress = ((candidate.get("candidate_lineage", {}) or {}).get("progress_assessment", {}) or {}).get("classification")
+        entry = family_progress.setdefault(root, {"deepened": 0, "lateral": 0, "regressed": 0})
+        if progress in entry:
+            entry[progress] += 1
+    return family_sizes, family_active, family_progress
 
 
-def branch_decay(candidate: dict, family_sizes: dict[str, int], family_active: dict[str, int]) -> tuple[int, dict]:
+def branch_decay(candidate: dict, family_sizes: dict[str, int], family_active: dict[str, int], family_progress: dict[str, dict]) -> tuple[int, dict]:
     lineage = candidate.get("candidate_lineage", {}) or {}
     variant = lineage.get("variant", "primary")
     root = branch_root(candidate)
@@ -155,6 +160,19 @@ def branch_decay(candidate: dict, family_sizes: dict[str, int], family_active: d
     depth = len(history)
     family_size = family_sizes.get(root, 1)
     family_active_count = family_active.get(root, 0)
+    progress_counts = family_progress.get(root, {"deepened": 0, "lateral": 0, "regressed": 0})
+    posture_bonus = 0
+    if progress_counts.get("deepened", 0) > progress_counts.get("regressed", 0) and progress_counts.get("deepened", 0) > 0:
+        posture_bonus = 4
+        posture = "deepening"
+    elif progress_counts.get("regressed", 0) > progress_counts.get("deepened", 0):
+        posture_bonus = -8
+        posture = "regressing"
+    elif progress_counts.get("lateral", 0) > 0:
+        posture_bonus = -3
+        posture = "stalled"
+    else:
+        posture = "unclassified"
 
     penalty = 0
     penalty += max(variant_repeats - 1, 0) * 6
@@ -162,6 +180,7 @@ def branch_decay(candidate: dict, family_sizes: dict[str, int], family_active: d
     penalty += max(depth - 2, 0) * 2
     penalty += max(family_active_count - 1, 0) * 2
     penalty += max(family_size - 3, 0)
+    penalty -= posture_bonus
 
     return penalty, {
         "root_candidate": root,
@@ -169,11 +188,14 @@ def branch_decay(candidate: dict, family_sizes: dict[str, int], family_active: d
         "family_active_count": family_active_count,
         "variant_repeats": variant_repeats,
         "repeated_failed_node": repeated_failed_node,
+        "posture": posture,
+        "posture_bonus": posture_bonus,
+        "progress_counts": progress_counts,
         "branch_decay_penalty": penalty,
     }
 
 
-def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contradiction_lookup: set[str], family_sizes: dict[str, int], family_active: dict[str, int]) -> tuple[int, dict]:
+def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contradiction_lookup: set[str], family_sizes: dict[str, int], family_active: dict[str, int], family_progress: dict[str, dict]) -> tuple[int, dict]:
     priorities = []
     contradiction_pressure = 0
     front_names = []
@@ -200,7 +222,7 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
     variant = lineage.get("variant", "primary")
     variant_bonus = 4 if variant != "primary" else 0
     branch_depth = len(lineage.get("lineage", []))
-    branch_penalty, branch_reasoning = branch_decay(candidate, family_sizes, family_active)
+    branch_penalty, branch_reasoning = branch_decay(candidate, family_sizes, family_active, family_progress)
 
     score = 100
     score -= front_priority * 10
@@ -239,11 +261,11 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
 def rank_candidates(board: dict, fronts_payload: dict) -> dict:
     primitive_front_map = front_priority_map(fronts_payload, board)
     contradiction_lookup = {item["id"] for item in board.get("contradictions", [])}
-    family_sizes, family_active = branch_metrics(board)
+    family_sizes, family_active, family_progress = branch_metrics(board)
     ranked = []
     candidate_map = {candidate["id"]: candidate for candidate in board.get("chain_candidates", [])}
     for candidate in board.get("chain_candidates", []):
-        score, reasoning = score_candidate(candidate, primitive_front_map, contradiction_lookup, family_sizes, family_active)
+        score, reasoning = score_candidate(candidate, primitive_front_map, contradiction_lookup, family_sizes, family_active, family_progress)
         ranked.append(
             {
                 "candidate_id": candidate["id"],

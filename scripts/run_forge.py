@@ -199,6 +199,27 @@ def available_branch_attempts(board: dict, rankings: dict | None = None) -> set[
     return attempts
 
 
+def wave_budget(branch_families: dict, requested_top: int) -> dict:
+    families = branch_families.get("families", [])
+    deepening = sum(1 for family in families if family.get("progress_posture") == "deepening")
+    regressing = sum(1 for family in families if family.get("progress_posture") == "regressing")
+    stalled = sum(1 for family in families if family.get("progress_posture") == "stalled")
+    effective_top = requested_top
+    if regressing and not deepening:
+        effective_top = max(1, min(requested_top, 1))
+    elif deepening:
+        effective_top = min(requested_top, max(1, deepening + min(stalled, 1)))
+    elif stalled:
+        effective_top = max(1, min(requested_top, 2))
+    return {
+        "requested_top": requested_top,
+        "effective_top": effective_top,
+        "deepening_families": deepening,
+        "stalled_families": stalled,
+        "regressing_families": regressing,
+    }
+
+
 def stop_reason_for_wave(manifest: dict, verification: dict, remaining_branch_attempts: set[str]) -> str | None:
     if not manifest.get("proofs"):
         return "no-proof-targets"
@@ -261,12 +282,13 @@ def main() -> None:
         )
         current_rankings_payload = load_json(emitted_rankings)
         branch_families_before = branch_family_summary(current_board_payload, current_rankings_payload)
+        current_wave_budget = wave_budget(branch_families_before, args.top)
 
         scaffold_args = [
             str(emitted_board),
             str(emitted_rankings),
             "--top",
-            str(args.top),
+            str(current_wave_budget["effective_top"]),
             "--output-dir",
             str(proof_dir),
         ]
@@ -303,6 +325,7 @@ def main() -> None:
                     "lateral": 0,
                     "regressed": 0,
                 },
+                "wave_budget": current_wave_budget,
             }
             wave_summaries.append(wave_summary)
             stop_reason = "no-proof-targets"
@@ -363,6 +386,7 @@ def main() -> None:
             "new_branch_candidates": sorted(new_branch_candidates),
             "remaining_branch_attempts": remaining_branch_attempts,
             "branch_progress": branch_progress,
+            "wave_budget": current_wave_budget,
         }
         wave_summaries.append(wave_summary)
 
