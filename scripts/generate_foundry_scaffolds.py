@@ -96,6 +96,54 @@ def candidate_attempt_key(candidate: dict) -> str:
     return f"{candidate['id']}@{candidate_variant(candidate)}"
 
 
+def branch_root(candidate: dict) -> str:
+    lineage = candidate.get("candidate_lineage", {}) or {}
+    return lineage.get("root_candidate") or candidate.get("id", "unknown")
+
+
+def branch_family_context(board: dict, rankings: dict) -> dict[str, dict]:
+    ranking_map = {item["candidate_id"]: item for item in rankings.get("ranked_candidates", [])}
+    families = {}
+    for candidate in board.get("chain_candidates", []):
+        root = branch_root(candidate)
+        entry = {
+            "candidate_id": candidate.get("id"),
+            "variant": candidate_variant(candidate),
+            "maturity": candidate.get("maturity", "unknown"),
+            "score": ranking_map.get(candidate.get("id"), {}).get("score"),
+            "last_failed_node": (candidate.get("proof_plan_state", {}) or {}).get("last_failed_node"),
+            "attempt_history": candidate.get("attempt_history", []),
+            "branch_parent": (candidate.get("candidate_lineage", {}) or {}).get("branch_parent"),
+        }
+        family = families.setdefault(root, {"root_candidate": root, "members": []})
+        family["members"].append(entry)
+    for family in families.values():
+        family["members"].sort(key=lambda item: ((item.get("score") is None), -(item.get("score") or 0), item["candidate_id"]))
+        family["top_candidate"] = family["members"][0]["candidate_id"] if family["members"] else None
+    return families
+
+
+def candidate_family_view(candidate: dict, family_context: dict[str, dict]) -> dict:
+    family = family_context.get(branch_root(candidate), {"root_candidate": branch_root(candidate), "members": [], "top_candidate": candidate.get("id")})
+    siblings = [item for item in family.get("members", []) if item.get("candidate_id") != candidate.get("id")]
+    sibling_failed_nodes = unique([item.get("last_failed_node") for item in siblings if item.get("last_failed_node")])
+    sibling_variants = unique([item.get("variant") for item in siblings if item.get("variant")])
+    sibling_refinements = unique([
+        entry.get("recommended_refinement")
+        for sibling in siblings
+        for entry in sibling.get("attempt_history", [])[-2:]
+        if entry.get("recommended_refinement")
+    ])
+    return {
+        "root_candidate": family.get("root_candidate"),
+        "top_candidate": family.get("top_candidate"),
+        "sibling_count": len(siblings),
+        "sibling_failed_nodes": sibling_failed_nodes[:4],
+        "sibling_variants": sibling_variants[:4],
+        "sibling_refinements": sibling_refinements[:4],
+    }
+
+
 def select_candidates(board: dict, rankings: dict, limit: int, excluded_ids: set[str], excluded_attempts: set[str]) -> list[dict]:
     candidate_map = {candidate["id"]: candidate for candidate in board.get("chain_candidates", [])}
     selected = []
@@ -206,7 +254,7 @@ def variant_refinements(candidate: dict) -> list[str]:
     return unique([item for item in refinements if item])
 
 
-def build_setup_steps(candidate: dict, resolved_contracts: list[dict]) -> list[str]:
+def build_setup_steps(candidate: dict, resolved_contracts: list[dict], family_view: dict) -> list[str]:
     steps = []
     variant = candidate_variant(candidate)
     if variant == "setup-deepening":
@@ -225,6 +273,10 @@ def build_setup_steps(candidate: dict, resolved_contracts: list[dict]) -> list[s
             )
         else:
             steps.append(f"Bind {contract['name']} to a deployed instance or fixture before the exploit sequence.")
+    if family_view.get("sibling_count"):
+        steps.append(f"Respect sibling branch history from root {family_view['root_candidate']} with {family_view['sibling_count']} sibling branches.")
+    for refinement in family_view.get("sibling_refinements", [])[:2]:
+        steps.append(f"Avoid prior sibling dead-end by incorporating: {refinement}")
     steps.extend(candidate.get("setup_requirements", []))
     steps.extend(variant_refinements(candidate))
     steps.extend(candidate.get("prerequisites", []))
@@ -280,7 +332,7 @@ def sequence_step_from_contradiction(contradiction_id: str, evidence: list[str],
     return f"Pressure contradiction `{contradiction_id}` directly in the exploit sequence."
 
 
-def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict]) -> list[str]:
+def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict], family_view: dict) -> list[str]:
     steps = []
     variant = candidate_variant(candidate)
     proof_plan = candidate.get("proof_plan_state", {}) or {}
@@ -288,6 +340,8 @@ def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict]) 
     steps.append("Establish attacker-controlled baseline state and actor addresses.")
     if variant == "sequence-deepening" and last_failed_node:
         steps.append(f"Re-enter the previously failed sequence node with tighter setup: {last_failed_node}")
+    if family_view.get("top_candidate") and family_view.get("top_candidate") != candidate.get("id"):
+        steps.append(f"Differentiate this branch from sibling leader {family_view['top_candidate']} while preserving the same end-state objective.")
     elif variant == "trigger-deepening" and last_failed_node:
         steps.append(f"Cross the previously failed trigger boundary deliberately: {last_failed_node}")
     elif variant == "transition-deepening" and last_failed_node:
@@ -301,6 +355,9 @@ def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict]) 
         steps.append(sequence_step_from_state_target(target, resolved_contracts))
     if last_failed_node:
         steps.append(f"Refine and rerun failed node: {last_failed_node}")
+    for sibling_node in family_view.get("sibling_failed_nodes", [])[:2]:
+        if sibling_node != last_failed_node:
+            steps.append(f"Avoid sibling branch failure mode around node: {sibling_node}")
     if not candidate.get("supporting_contradictions") and not candidate.get("state_transition_targets"):
         for contract in resolved_contracts[:2]:
             fn = pick_function(contract.get("callable_functions", []), FALLBACK_FUNCTION_MARKERS["trigger"], 0)
@@ -310,7 +367,7 @@ def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict]) 
     return unique(steps)[:12]
 
 
-def build_attack_steps(candidate: dict, resolved_contracts: list[dict], transaction_sequence: list[str]) -> list[str]:
+def build_attack_steps(candidate: dict, resolved_contracts: list[dict], transaction_sequence: list[str], family_view: dict) -> list[str]:
     steps = []
     variant = candidate_variant(candidate)
     steps.append(candidate.get("attacker_objective") or candidate.get("exploit_hypothesis", "Drive the candidate toward its target end-state."))
@@ -320,16 +377,20 @@ def build_attack_steps(candidate: dict, resolved_contracts: list[dict], transact
     for contradiction_id in candidate.get("supporting_contradictions", [])[:3]:
         steps.append(f"Collapse contradiction `{contradiction_id}` before attempting end-state extraction.")
     steps.extend(variant_refinements(candidate)[:2])
+    if family_view.get("sibling_variants"):
+        steps.append("Sibling variants already explored: " + ", ".join(family_view["sibling_variants"][:3]))
     steps.extend(transaction_sequence[:4])
     return unique(steps)[:12]
 
 
-def build_assertions(candidate: dict, transaction_sequence: list[str]) -> list[str]:
+def build_assertions(candidate: dict, transaction_sequence: list[str], family_view: dict) -> list[str]:
     assertions = []
     variant = candidate_variant(candidate)
     proof_plan = candidate.get("proof_plan_state", {}) or {}
     if variant == "assertion-deepening" and proof_plan.get("last_failed_node"):
         assertions.append(f"Re-check previously failed assertion target: {proof_plan['last_failed_node']}")
+    if family_view.get("sibling_failed_nodes"):
+        assertions.append("Assert this branch avoids previously failed sibling nodes before claiming end-state success.")
     assertions.extend(candidate.get("assertion_targets", []))
     assertions.extend(candidate.get("falsification_conditions", [])[:2])
     if transaction_sequence:
@@ -351,11 +412,11 @@ def proof_plan_state(candidate: dict, transaction_sequence: list[str], success_a
     return existing
 
 
-def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_root: Path, resolved_contracts: list[dict]) -> dict:
+def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_root: Path, resolved_contracts: list[dict], family_view: dict) -> dict:
     candidate = item["candidate"]
     ranking = item["ranking"]
-    transaction_sequence = build_transaction_sequence(candidate, resolved_contracts)
-    success_assertions = build_assertions(candidate, transaction_sequence)
+    transaction_sequence = build_transaction_sequence(candidate, resolved_contracts, family_view)
+    success_assertions = build_assertions(candidate, transaction_sequence, family_view)
     variant = candidate_variant(candidate)
     attempt_key = candidate_attempt_key(candidate)
     return {
@@ -381,9 +442,10 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
         "open_blockers": candidate.get("open_blockers", []),
         "resolved_blockers": candidate.get("resolved_blockers", []),
         "prerequisites": candidate.get("prerequisites", []),
-        "setup_steps": build_setup_steps(candidate, resolved_contracts),
+        "family_view": family_view,
+        "setup_steps": build_setup_steps(candidate, resolved_contracts, family_view),
         "state_transition_targets": candidate.get("state_transition_targets", []),
-        "attack_steps": build_attack_steps(candidate, resolved_contracts, transaction_sequence),
+        "attack_steps": build_attack_steps(candidate, resolved_contracts, transaction_sequence, family_view),
         "success_assertions": success_assertions,
         "falsification_conditions": candidate.get("falsification_conditions", []),
         "scaffold_status": "generated",
@@ -485,7 +547,7 @@ def render_sequence_functions(manifest_entry: dict) -> str:
 def render_test_contract(item: dict, manifest_entry: dict) -> str:
     candidate = item["candidate"]
     ranking = item["ranking"]
-    contract_name = pascal_case(candidate["id"]) + "Test"
+    contract_name = pascal_case(candidate["id"]) + pascal_case(manifest_entry.get("candidate_variant", "primary")) + "Test"
     fronts = ", ".join(ranking.get("fronts", [])) or "unclassified"
     targets = ", ".join(candidate.get("target_contracts", [])) or "unknown"
     invariants = ", ".join(candidate.get("affected_invariants", [])) or "unknown"
@@ -505,6 +567,13 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     contradiction_lines = render_comment_block(manifest_entry.get("supporting_contradictions", []))
     primitive_lines = render_comment_block(manifest_entry.get("supporting_primitives", []))
     falsification_lines = render_comment_block(manifest_entry.get("falsification_conditions", []))
+    family_view = manifest_entry.get("family_view", {})
+    family_lines = render_comment_block([
+        f"root candidate: {family_view.get('root_candidate')}",
+        f"top sibling branch: {family_view.get('top_candidate')}",
+        f"sibling count: {family_view.get('sibling_count', 0)}",
+        *[f"sibling failed node: {node}" for node in family_view.get('sibling_failed_nodes', [])[:3]],
+    ])
     return f'''// SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
@@ -537,6 +606,9 @@ contract {contract_name} {{
 
         // Attack pressure plan:
 {render_comment_block(manifest_entry.get("attack_steps", []))}
+
+        // Branch family context:
+{family_lines}
 
         // Transaction sequence:
 {render_comment_block(manifest_entry.get("transaction_sequence", []))}
@@ -624,6 +696,7 @@ def main() -> None:
     board = load_json(board_path)
     rankings = load_json(rankings_path)
     selected = select_candidates(board, rankings, args.top, set(args.exclude_candidate), set(args.exclude_attempt))
+    family_context = branch_family_context(board, rankings)
     discovered = discover_contracts(workspace)
 
     tests_dir = output_dir / "test"
@@ -636,7 +709,8 @@ def main() -> None:
         variant_suffix = pascal_case(candidate_variant(item["candidate"]))
         contract_name = pascal_case(item["candidate"]["id"]) + variant_suffix + "Test"
         test_file = tests_dir / f"{contract_name}.t.sol"
-        manifest_entry = build_manifest_entry(item, test_file.relative_to(output_dir), workspace, output_dir, resolved_contracts)
+        family_view = candidate_family_view(item["candidate"], family_context)
+        manifest_entry = build_manifest_entry(item, test_file.relative_to(output_dir), workspace, output_dir, resolved_contracts, family_view)
         test_file.write_text(render_test_contract(item, manifest_entry))
         manifest_entries.append(manifest_entry)
 
