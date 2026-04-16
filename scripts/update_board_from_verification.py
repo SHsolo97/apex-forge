@@ -25,6 +25,50 @@ def load_json(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
+FAILURE_MODE_SIGNAL = {
+    "authority": "pressure-authority-boundary",
+    "setup": "pressure-state-setup",
+    "sequencing": "pressure-sequencing-gap",
+    "economics": "pressure-economic-gap",
+    "execution": "pressure-execution-gap",
+    "general": "pressure-generic-proof-gap",
+}
+
+
+def contradiction_for_rejection(rejection: dict) -> tuple[str, str]:
+    failure_mode = rejection.get("failure_mode", "general")
+    candidate_id = rejection["candidate_id"]
+    if failure_mode == "authority":
+        return (
+            f"contr-proof-authority-{candidate_id}",
+            f"Proof attempt for {candidate_id} failed at an authority boundary rather than at the intended end-state.",
+        )
+    if failure_mode == "setup":
+        return (
+            f"contr-proof-setup-{candidate_id}",
+            f"Proof attempt for {candidate_id} is blocked by missing state or environment setup rather than disproving the chain.",
+        )
+    if failure_mode == "sequencing":
+        return (
+            f"contr-proof-sequencing-{candidate_id}",
+            f"Proof attempt for {candidate_id} failed because the current transaction ordering or lifecycle sequence is incomplete.",
+        )
+    if failure_mode == "economics":
+        return (
+            f"contr-proof-economics-{candidate_id}",
+            f"Proof attempt for {candidate_id} appears blocked by capital, liquidity, pricing, or accounting requirements.",
+        )
+    if failure_mode == "execution":
+        return (
+            f"contr-proof-execution-{candidate_id}",
+            f"Proof attempt for {candidate_id} failed in runtime execution before the exploit theory was properly resolved.",
+        )
+    return (
+        f"contr-proof-general-{candidate_id}",
+        f"Proof attempt for {candidate_id} did not clear its current blockers.",
+    )
+
+
 def merge_board(board: dict, verification: dict) -> dict:
     verified = verification.get("verified_proofs", [])
     rejected = verification.get("rejected_proofs", [])
@@ -45,7 +89,13 @@ def merge_board(board: dict, verification: dict) -> dict:
             rejection = rejected_map[candidate["id"]]
             candidate["maturity"] = "blocked" if rejection.get("status") == "rejected" else "plausible"
             candidate["blocker_assumptions"] = rejection.get("blocking_gaps", candidate.get("blocker_assumptions", []))
-            candidate["pressure_signals"] = sorted(set(candidate.get("pressure_signals", []) + [f"verification-{rejection.get('status', 'unverified')}"]))
+            candidate["pressure_signals"] = sorted(
+                set(
+                    candidate.get("pressure_signals", [])
+                    + [f"verification-{rejection.get('status', 'unverified')}"]
+                    + [FAILURE_MODE_SIGNAL.get(rejection.get("failure_mode", "general"), FAILURE_MODE_SIGNAL["general"])]
+                )
+            )
 
     for proof_target in board.get("proof_queue", []):
         candidate_id = proof_target["candidate_id"]
@@ -59,14 +109,14 @@ def merge_board(board: dict, verification: dict) -> dict:
 
     existing_ids = {item["id"] for item in board.get("contradictions", [])}
     for rejection in rejected:
-        contradiction_id = f"contr-proof-{rejection['candidate_id']}"
+        contradiction_id, tension = contradiction_for_rejection(rejection)
         if contradiction_id in existing_ids:
             continue
         board.setdefault("contradictions", []).append(
             {
                 "id": contradiction_id,
-                "tension": f"Proof attempt for {rejection['candidate_id']} did not clear its current blockers.",
-                "evidence": rejection.get("blocking_gaps", []) + rejection.get("notes", []),
+                "tension": tension,
+                "evidence": [rejection.get("failure_mode", "general")] + rejection.get("blocking_gaps", []) + rejection.get("notes", []),
             }
         )
     return board

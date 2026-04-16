@@ -57,6 +57,30 @@ def classify_result(entry: dict) -> tuple[str, list[str]]:
     return "unverified", blockers or ["no runtime pass result supplied"]
 
 
+def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> str:
+    text = " ".join(
+        [
+            proof.get("target_end_state", ""),
+            proof.get("exploit_hypothesis", ""),
+            " ".join(proof.get("fronts", [])),
+            " ".join(blockers),
+            " ".join(runtime.get("notes", [])),
+            str(runtime.get("status", "")),
+        ]
+    ).lower()
+    if any(term in text for term in ("auth", "authority", "onlyowner", "govern", "admin", "role", "privilege")):
+        return "authority"
+    if any(term in text for term in ("setup", "state", "fork", "fixture", "precondition", "environment")):
+        return "setup"
+    if any(term in text for term in ("sequence", "ordering", "timing", "window", "queue", "settlement")):
+        return "sequencing"
+    if any(term in text for term in ("capital", "liquidity", "solvency", "accounting", "price", "oracle", "economic")):
+        return "economics"
+    if any(term in text for term in ("assert", "revert", "timeout", "execution", "runtime", "call")):
+        return "execution"
+    return "general"
+
+
 def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | None, dict | None, dict | None]:
     runtime = runtime or {}
     status, blockers = classify_result(runtime)
@@ -89,6 +113,7 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
         rejected = {
             "candidate_id": proof["candidate_id"],
             "status": "rejected",
+            "failure_mode": classify_failure_mode(proof, runtime, blockers),
             "artifact_path": artifact_path,
             "blocking_gaps": blockers,
             "notes": runtime.get("notes", []),
@@ -97,6 +122,7 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
         rejected = {
             "candidate_id": proof["candidate_id"],
             "status": "unverified",
+            "failure_mode": classify_failure_mode(proof, runtime, blockers),
             "artifact_path": artifact_path,
             "blocking_gaps": blockers,
             "notes": runtime.get("notes", []) or ["proof scaffold exists but no passing runtime result was supplied"],
