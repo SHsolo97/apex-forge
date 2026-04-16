@@ -106,20 +106,49 @@ def branch_family_context(board: dict, rankings: dict) -> dict[str, dict]:
     families = {}
     for candidate in board.get("chain_candidates", []):
         root = branch_root(candidate)
+        lineage = candidate.get("candidate_lineage", {}) or {}
+        progress = lineage.get("progress_assessment", {}) or {}
+        progress_classification = progress.get("classification", "unclassified")
         entry = {
             "candidate_id": candidate.get("id"),
             "variant": candidate_variant(candidate),
             "maturity": candidate.get("maturity", "unknown"),
             "score": ranking_map.get(candidate.get("id"), {}).get("score"),
+            "rank": ranking_map.get(candidate.get("id"), {}).get("rank"),
             "last_failed_node": (candidate.get("proof_plan_state", {}) or {}).get("last_failed_node"),
             "attempt_history": candidate.get("attempt_history", []),
             "branch_parent": (candidate.get("candidate_lineage", {}) or {}).get("branch_parent"),
+            "progress": progress,
+            "progress_classification": progress_classification,
         }
-        family = families.setdefault(root, {"root_candidate": root, "members": []})
+        family = families.setdefault(root, {
+            "root_candidate": root,
+            "members": [],
+            "deepened_candidates": [],
+            "lateral_candidates": [],
+            "regressed_candidates": [],
+        })
         family["members"].append(entry)
+        if progress_classification == "deepened":
+            family["deepened_candidates"].append(candidate.get("id"))
+        elif progress_classification == "lateral":
+            family["lateral_candidates"].append(candidate.get("id"))
+        elif progress_classification == "regressed":
+            family["regressed_candidates"].append(candidate.get("id"))
     for family in families.values():
         family["members"].sort(key=lambda item: ((item.get("score") is None), -(item.get("score") or 0), item["candidate_id"]))
         family["top_candidate"] = family["members"][0]["candidate_id"] if family["members"] else None
+        family["deepened_count"] = len(family["deepened_candidates"])
+        family["lateral_count"] = len(family["lateral_candidates"])
+        family["regressed_count"] = len(family["regressed_candidates"])
+        if family["deepened_count"] > family["lateral_count"] and family["deepened_count"] >= family["regressed_count"]:
+            family["progress_posture"] = "deepening"
+        elif family["regressed_count"] > 0 and family["regressed_count"] >= family["deepened_count"]:
+            family["progress_posture"] = "regressing"
+        elif family["lateral_count"] > 0:
+            family["progress_posture"] = "stalled"
+        else:
+            family["progress_posture"] = "unclassified"
     return families
 
 
@@ -137,6 +166,10 @@ def candidate_family_view(candidate: dict, family_context: dict[str, dict]) -> d
     return {
         "root_candidate": family.get("root_candidate"),
         "top_candidate": family.get("top_candidate"),
+        "progress_posture": family.get("progress_posture", "unclassified"),
+        "deepened_count": family.get("deepened_count", 0),
+        "lateral_count": family.get("lateral_count", 0),
+        "regressed_count": family.get("regressed_count", 0),
         "sibling_count": len(siblings),
         "sibling_failed_nodes": sibling_failed_nodes[:4],
         "sibling_variants": sibling_variants[:4],
@@ -144,8 +177,37 @@ def candidate_family_view(candidate: dict, family_context: dict[str, dict]) -> d
     }
 
 
+def family_allows_candidate(candidate: dict, ranked: dict, family_context: dict[str, dict]) -> bool:
+    family = family_context.get(branch_root(candidate), {})
+    posture = family.get("progress_posture", "unclassified")
+    top_candidate = family.get("top_candidate")
+    score = ranked.get("score", 0)
+    top_score = None
+    if family.get("members"):
+        top_score = family["members"][0].get("score")
+    progress = ((candidate.get("candidate_lineage", {}) or {}).get("progress_assessment", {}) or {}).get("classification", "unclassified")
+    if posture == "regressing":
+        if candidate.get("id") == top_candidate:
+            return True
+        if progress == "deepened":
+            return True
+        if top_score is not None and score >= top_score - 3:
+            return True
+        return False
+    if posture == "stalled":
+        if candidate.get("id") == top_candidate:
+            return True
+        if progress == "deepened":
+            return True
+        if top_score is not None and score >= top_score - 2:
+            return True
+        return False
+    return True
+
+
 def select_candidates(board: dict, rankings: dict, limit: int, excluded_ids: set[str], excluded_attempts: set[str]) -> list[dict]:
     candidate_map = {candidate["id"]: candidate for candidate in board.get("chain_candidates", [])}
+    family_context = branch_family_context(board, rankings)
     selected = []
     for ranked in rankings.get("ranked_candidates", []):
         candidate = candidate_map.get(ranked["candidate_id"])
@@ -158,6 +220,8 @@ def select_candidates(board: dict, rankings: dict, limit: int, excluded_ids: set
         if candidate.get("execution_medium") != "foundry":
             continue
         if candidate.get("maturity") == "verified":
+            continue
+        if not family_allows_candidate(candidate, ranked, family_context):
             continue
         selected.append({"candidate": candidate, "ranking": ranked})
         if len(selected) >= limit:
@@ -275,6 +339,8 @@ def build_setup_steps(candidate: dict, resolved_contracts: list[dict], family_vi
             steps.append(f"Bind {contract['name']} to a deployed instance or fixture before the exploit sequence.")
     if family_view.get("sibling_count"):
         steps.append(f"Respect sibling branch history from root {family_view['root_candidate']} with {family_view['sibling_count']} sibling branches.")
+    if family_view.get("progress_posture") in {"stalled", "regressing"}:
+        steps.append(f"Compensate for family posture `{family_view['progress_posture']}` before reusing this branch shape.")
     for refinement in family_view.get("sibling_refinements", [])[:2]:
         steps.append(f"Avoid prior sibling dead-end by incorporating: {refinement}")
     steps.extend(candidate.get("setup_requirements", []))
@@ -342,6 +408,8 @@ def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict], 
         steps.append(f"Re-enter the previously failed sequence node with tighter setup: {last_failed_node}")
     if family_view.get("top_candidate") and family_view.get("top_candidate") != candidate.get("id"):
         steps.append(f"Differentiate this branch from sibling leader {family_view['top_candidate']} while preserving the same end-state objective.")
+    if family_view.get("progress_posture") == "regressing":
+        steps.append("Force a meaningfully different path from regressing sibling branches before claiming progress.")
     elif variant == "trigger-deepening" and last_failed_node:
         steps.append(f"Cross the previously failed trigger boundary deliberately: {last_failed_node}")
     elif variant == "transition-deepening" and last_failed_node:
@@ -379,6 +447,8 @@ def build_attack_steps(candidate: dict, resolved_contracts: list[dict], transact
     steps.extend(variant_refinements(candidate)[:2])
     if family_view.get("sibling_variants"):
         steps.append("Sibling variants already explored: " + ", ".join(family_view["sibling_variants"][:3]))
+    if family_view.get("progress_posture") == "regressing":
+        steps.append("Do not repeat regressing sibling tactics without a distinct hypothesis change.")
     steps.extend(transaction_sequence[:4])
     return unique(steps)[:12]
 
@@ -391,6 +461,8 @@ def build_assertions(candidate: dict, transaction_sequence: list[str], family_vi
         assertions.append(f"Re-check previously failed assertion target: {proof_plan['last_failed_node']}")
     if family_view.get("sibling_failed_nodes"):
         assertions.append("Assert this branch avoids previously failed sibling nodes before claiming end-state success.")
+    if family_view.get("progress_posture") == "regressing":
+        assertions.append("Assert this branch reaches a deeper plan node than the regressing family baseline.")
     assertions.extend(candidate.get("assertion_targets", []))
     assertions.extend(candidate.get("falsification_conditions", [])[:2])
     if transaction_sequence:
@@ -571,6 +643,7 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     family_lines = render_comment_block([
         f"root candidate: {family_view.get('root_candidate')}",
         f"top sibling branch: {family_view.get('top_candidate')}",
+        f"family posture: {family_view.get('progress_posture')}",
         f"sibling count: {family_view.get('sibling_count', 0)}",
         *[f"sibling failed node: {node}" for node in family_view.get('sibling_failed_nodes', [])[:3]],
     ])
