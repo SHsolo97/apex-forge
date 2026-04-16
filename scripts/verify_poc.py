@@ -16,7 +16,8 @@ PASS_STATES = {"passed", "pass", "verified", "ok", "success"}
 FAIL_STATES = {"failed", "fail", "rejected", "error", "timeout"}
 PLACEHOLDER_MARKERS = (
     "proof scaffold placeholder",
-    "implement exploit sequence",
+    "implement _step",
+    "assertion placeholder",
 )
 
 
@@ -73,6 +74,7 @@ def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> st
         [
             proof.get("target_end_state", ""),
             proof.get("exploit_hypothesis", ""),
+            proof.get("attacker_objective", ""),
             " ".join(proof.get("fronts", [])),
             " ".join(blockers),
             " ".join(runtime.get("notes", [])),
@@ -81,15 +83,85 @@ def classify_failure_mode(proof: dict, runtime: dict, blockers: list[str]) -> st
     ).lower()
     if any(term in text for term in ("auth", "authority", "onlyowner", "govern", "admin", "role", "privilege")):
         return "authority"
-    if any(term in text for term in ("setup", "state", "fork", "fixture", "precondition", "environment")):
+    if any(term in text for term in ("setup", "state", "fork", "fixture", "precondition", "environment", "bind", "deploy")):
         return "setup"
-    if any(term in text for term in ("sequence", "ordering", "timing", "window", "queue", "settlement")):
+    if any(term in text for term in ("sequence", "ordering", "timing", "window", "queue", "settlement", "step")):
         return "sequencing"
     if any(term in text for term in ("capital", "liquidity", "solvency", "accounting", "price", "oracle", "economic")):
         return "economics"
     if any(term in text for term in ("assert", "revert", "timeout", "execution", "runtime", "call")):
         return "execution"
     return "general"
+
+
+def sequence_nodes(proof: dict) -> list[str]:
+    plan = proof.get("proof_plan_state", {}) or {}
+    return plan.get("sequence_nodes", []) or proof.get("transaction_sequence", [])
+
+
+def assertion_nodes(proof: dict) -> list[str]:
+    plan = proof.get("proof_plan_state", {}) or {}
+    return plan.get("assertion_nodes", []) or proof.get("success_assertions", [])
+
+
+def plan_nodes(proof: dict) -> list[str]:
+    plan = proof.get("proof_plan_state", {}) or {}
+    return plan.get("plan_nodes", []) or ["setup", "trigger", "transition", "assertion"]
+
+
+def suggested_refinement(stage: str, node: str | None, step_index: int | None) -> str:
+    clean_node = (node or "").rstrip(". ")
+    if stage == "setup":
+        return f"Reconstruct setup and fixture state before retrying{f' around {clean_node}' if clean_node else ''}."
+    if stage == "sequence":
+        if step_index is not None and clean_node:
+            return f"Refine sequence step {step_index}: {clean_node}."
+        if clean_node:
+            return f"Refine the sequence node: {clean_node}."
+        return "Refine the transaction sequence before retrying."
+    if stage == "trigger":
+        return f"Refine trigger activation{f' around {clean_node}' if clean_node else ''} to cross the boundary cleanly."
+    if stage == "transition":
+        return f"Refine the state transition{f' around {clean_node}' if clean_node else ''} and its economic feasibility."
+    if stage == "assertion":
+        return f"Tighten the end-state assertion{f' around {clean_node}' if clean_node else ''} and verify the reached state."
+    return "Refine the unresolved proof-plan node before retrying."
+
+
+def classify_failure_stage(proof: dict, runtime: dict, blockers: list[str]) -> tuple[str, int | None, str | None]:
+    notes = runtime.get("notes", []) or []
+    joined = " ".join(notes + blockers).lower()
+    sequence = sequence_nodes(proof)
+    assertions = assertion_nodes(proof)
+    plans = plan_nodes(proof)
+    for idx, step in enumerate(sequence, start=1):
+        marker = f"_step{idx}"
+        if marker.lower() in joined:
+            return "sequence", idx, step
+        if step and step.lower() in joined:
+            return "sequence", idx, step
+    for assertion in assertions:
+        if assertion and assertion.lower() in joined:
+            return "assertion", None, assertion
+    if any("assertion placeholder" in line.lower() for line in notes):
+        return "assertion", None, assertions[0] if assertions else "assertion-placeholder"
+    if any("proof scaffold remains a placeholder" in blocker.lower() for blocker in blockers):
+        return "sequence", 1, sequence[0] if sequence else "_step1"
+    if any(term in joined for term in ("setup", "fixture", "deploy", "constructor", "bind", "fork", "environment")):
+        return "setup", None, "setup"
+    if any(term in joined for term in ("trigger", "onlyowner", "admin", "role", "governance", "privilege")):
+        return "trigger", None, "trigger"
+    if any(term in joined for term in ("capital", "liquidity", "pricing", "oracle", "solvency", "timing", "settlement")):
+        return "transition", None, "transition"
+    mode = classify_failure_mode(proof, runtime, blockers)
+    mapping = {
+        "setup": ("setup", None, "setup" if "setup" in plans else None),
+        "sequencing": ("sequence", None, sequence[0] if sequence else None),
+        "authority": ("trigger", None, "trigger" if "trigger" in plans else None),
+        "economics": ("transition", None, "transition" if "transition" in plans else None),
+        "execution": ("assertion", None, assertions[0] if assertions else None),
+    }
+    return mapping.get(mode, ("unknown", None, None))
 
 
 def is_placeholder_failure(notes: list[str]) -> bool:
@@ -111,7 +183,7 @@ def execute_foundry_for_proof(proof: dict, manifest: dict) -> dict:
     command = [forge, "test", "--root", str(project_root), "--match-contract", proof["test_contract"], "-vv"]
     completed = subprocess.run(command, capture_output=True, text=True)
     combined = ((completed.stdout or "") + "\n" + (completed.stderr or "")).strip()
-    notes = [line.strip() for line in combined.splitlines() if line.strip()][-12:]
+    notes = [line.strip() for line in combined.splitlines() if line.strip()][-20:]
 
     if completed.returncode == 0:
         return {
@@ -152,6 +224,7 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
     status, blockers = classify_result(runtime)
     test_file = proof.get("test_file", "")
     artifact_path = runtime.get("artifact_path") or test_file
+    failure_stage, failed_step_index, failed_node = classify_failure_stage(proof, runtime, blockers)
 
     verified = None
     submission = None
@@ -175,23 +248,20 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
             "affected_invariants": proof.get("affected_invariants", []),
             "reproduction_summary": f"Run {test_file} and confirm the recorded success assertions.",
         }
-    elif status == "rejected":
+    elif status in {"rejected", "unverified"}:
+        recommended_refinement = suggested_refinement(failure_stage, failed_node, failed_step_index)
         rejected = {
             "candidate_id": proof["candidate_id"],
-            "status": "rejected",
+            "status": status,
             "failure_mode": classify_failure_mode(proof, runtime, blockers),
-            "artifact_path": artifact_path,
-            "blocking_gaps": blockers,
-            "notes": runtime.get("notes", []),
-        }
-    else:
-        rejected = {
-            "candidate_id": proof["candidate_id"],
-            "status": "unverified",
-            "failure_mode": classify_failure_mode(proof, runtime, blockers),
+            "failure_stage": failure_stage,
+            "failed_step_index": failed_step_index,
+            "failed_node": failed_node,
             "artifact_path": artifact_path,
             "blocking_gaps": blockers,
             "notes": runtime.get("notes", []) or ["proof scaffold exists but no passing runtime result was supplied"],
+            "recommended_refinement": recommended_refinement,
+            "candidate_variant": proof.get("proof_plan_state", {}).get("variant", "primary"),
         }
 
     return verified, rejected, submission
