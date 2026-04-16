@@ -179,6 +179,34 @@ def goal_signals(*texts: str | None) -> list[str]:
     return compact_values(signals, limit=6)
 
 
+def branch_conversion_contract(packet: dict) -> dict:
+    observed_state = packet.get("state_reached") or "unknown-observed-state"
+    desired_end_state = packet.get("sibling_goal") or packet.get("sibling_objective") or "unknown-end-state"
+    contradiction_classes = packet.get("contradiction_classes", []) or []
+    goal_classes = packet.get("goal_classes", []) or []
+    blockers = packet.get("blocking_gaps", []) or []
+    success_condition = (
+        f"Convert observed state `{observed_state}` into the branch end-state `{desired_end_state}` with a concrete proof assertion."
+    )
+    if packet.get("failure_stage") in {"setup", "environment"}:
+        success_condition = (
+            f"Clear blockers and reach the first real exploit step beyond `{observed_state}` while preserving the target end-state `{desired_end_state}`."
+        )
+    elif packet.get("failure_stage") in {"trigger", "sequence", "transition"}:
+        success_condition = (
+            f"Advance from `{observed_state}` into a deeper exploit node that materially converts the contradiction toward `{desired_end_state}`."
+        )
+    blocker_contract = blockers[:3] or ["no explicit blocker recorded"]
+    return {
+        "observed_state": observed_state,
+        "desired_end_state": desired_end_state,
+        "contradiction_classes": contradiction_classes,
+        "goal_classes": goal_classes,
+        "blocking_gaps": blocker_contract,
+        "success_condition": success_condition,
+    }
+
+
 def render_subagent_profiles_reference(profiles: list[dict]) -> str:
     return json.dumps({"subagents": profiles}, indent=2, sort_keys=True) + "\n"
 
@@ -394,6 +422,10 @@ def bounded_task_prompt(packet: dict, designated: dict) -> str:
     sibling_objective = packet.get("sibling_objective") or "none recorded"
     sibling_hypothesis = packet.get("sibling_hypothesis") or "none recorded"
     goal_classes = ", ".join(packet.get("goal_classes", []) or ["none recorded"])
+    conversion = packet.get("branch_conversion_contract", {}) or {}
+    conversion_observed = conversion.get("observed_state", "none recorded")
+    conversion_target = conversion.get("desired_end_state", "none recorded")
+    conversion_success = conversion.get("success_condition", "none recorded")
     return "\n".join(
         [
             f"You are the `{designated['id']}` subagent.",
@@ -415,6 +447,9 @@ def bounded_task_prompt(packet: dict, designated: dict) -> str:
             f"Sibling objective: {sibling_objective}.",
             f"Sibling hypothesis: {sibling_hypothesis}.",
             f"Goal classes: {goal_classes}.",
+            f"Conversion observed state: {conversion_observed}.",
+            f"Conversion target end-state: {conversion_target}.",
+            f"Conversion success condition: {conversion_success}.",
             "Read these files first:",
             files,
             "You may edit only these files unless a directly adjacent fix is required:",
@@ -503,6 +538,7 @@ def derive_proof_escalation(summary: dict, strategic_state: dict, profiles: list
             "evidence_summary": evidence_map.get(evidence_kind, {}) if evidence_kind else {},
         }
         packet.update(candidate_file_refs(summary, manifest_entry, verification_item))
+        packet["branch_conversion_contract"] = branch_conversion_contract(packet)
         packet["expected_finish_line"] = finish_line(packet)
         designated = designated_subagent(packet, profiles)
         packet["designated_subagent_id"] = designated["id"]
