@@ -116,6 +116,8 @@ def derive_strategic_state(summary: dict) -> dict:
         )
 
     recent_wave = (summary.get("waves") or [])[-1] if summary.get("waves") else None
+    branch_families = summary.get("branch_families", {})
+    branch_families = summary.get("branch_families", {})
 
     return {
         "workspace": summary.get("workspace"),
@@ -126,6 +128,10 @@ def derive_strategic_state(summary: dict) -> dict:
         "proof_blockers": proof_blockers,
         "next_moves": next_moves,
         "attempted_candidates": summary.get("attempted_candidates", []),
+        "attempted_attempts": summary.get("attempted_attempts", []),
+        "branch_families": branch_families,
+        "attempted_attempts": summary.get("attempted_attempts", []),
+        "branch_families": branch_families,
         "recent_wave": recent_wave,
         "verified_count": verification.get("verified_count", 0),
         "submission_queue_size": len(verification.get("submission_queue", [])),
@@ -151,6 +157,15 @@ def render_skill_md(summary: dict, skill_name: str, strategic_state: dict) -> st
     next_move_lines = "\n".join(
         f"- {item['candidate_id']}: {item.get('why_now', 'Pressure next.')}"
         for item in strategic_state.get("next_moves", [])[:5]
+    ) or "- none recorded"
+    branch_lines = "\n".join(
+        f"- {family['root_candidate']}: {family.get('branch_count', 0)} branches, {family.get('active_count', 0)} active, top {family.get('top_candidate')}"
+        for family in strategic_state.get("branch_families", {}).get("families", [])[:5]
+    ) or "- none recorded"
+
+    branch_lines = "\n".join(
+        f"- {family['root_candidate']}: {family.get('branch_count', 0)} branches, {family.get('active_count', 0)} active, top {family.get('top_candidate')}"
+        for family in strategic_state.get("branch_families", {}).get("families", [])[:5]
     ) or "- none recorded"
 
     return f'''---
@@ -191,6 +206,12 @@ Use it to continue operating on that workspace after `apex-forge` has already pr
 
 ### Proof Blockers
 {blocker_lines}
+
+### Branch Families
+{branch_lines}
+
+### Branch Families
+{branch_lines}
 
 ### Next Moves
 {next_move_lines}

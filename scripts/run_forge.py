@@ -59,11 +59,72 @@ def load_json(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
-def stop_reason_for_wave(manifest: dict, verification: dict) -> str | None:
+def candidate_variant(candidate: dict) -> str:
+    lineage = candidate.get("candidate_lineage", {}) or {}
+    proof_plan = candidate.get("proof_plan_state", {}) or {}
+    return proof_plan.get("variant") or lineage.get("variant") or "primary"
+
+
+def branch_root(candidate: dict) -> str:
+    lineage = candidate.get("candidate_lineage", {}) or {}
+    return lineage.get("root_candidate") or candidate.get("id", "unknown")
+
+
+def branch_attempt_key(candidate: dict) -> str:
+    return f"{candidate.get('id')}@{candidate_variant(candidate)}"
+
+
+def branch_family_summary(board: dict, rankings: dict | None = None) -> dict:
+    ranking_map = {item["candidate_id"]: item for item in (rankings or {}).get("ranked_candidates", [])}
+    families = {}
+    for candidate in board.get("chain_candidates", []):
+        root = branch_root(candidate)
+        lineage = candidate.get("candidate_lineage", {}) or {}
+        entry = {
+            "candidate_id": candidate.get("id"),
+            "variant": candidate_variant(candidate),
+            "maturity": candidate.get("maturity", "unknown"),
+            "attempt_key": branch_attempt_key(candidate),
+            "rank": ranking_map.get(candidate.get("id"), {}).get("rank"),
+            "score": ranking_map.get(candidate.get("id"), {}).get("score"),
+            "branch_parent": lineage.get("branch_parent"),
+            "failed_node": (candidate.get("proof_plan_state", {}) or {}).get("last_failed_node"),
+        }
+        family = families.setdefault(root, {"root_candidate": root, "members": [], "active_candidates": [], "verified_candidates": []})
+        family["members"].append(entry)
+        if candidate.get("maturity") not in {"blocked", "verified", "falsified"}:
+            family["active_candidates"].append(candidate.get("id"))
+        if candidate.get("maturity") == "verified":
+            family["verified_candidates"].append(candidate.get("id"))
+    for family in families.values():
+        family["members"].sort(key=lambda item: ((item.get("rank") is None), item.get("rank") or 999, item["candidate_id"]))
+        family["branch_count"] = len(family["members"])
+        family["active_count"] = len(family["active_candidates"])
+        family["top_candidate"] = family["members"][0]["candidate_id"] if family["members"] else None
+    return {
+        "family_count": len(families),
+        "families": sorted(families.values(), key=lambda item: (-item["active_count"], -item["branch_count"], item["root_candidate"])),
+    }
+
+
+def available_branch_attempts(board: dict) -> set[str]:
+    attempts = set()
+    for candidate in board.get("chain_candidates", []):
+        if candidate.get("maturity") in {"verified", "falsified", "blocked"}:
+            continue
+        if candidate.get("execution_medium") != "foundry":
+            continue
+        attempts.add(branch_attempt_key(candidate))
+    return attempts
+
+
+def stop_reason_for_wave(manifest: dict, verification: dict, remaining_branch_attempts: set[str]) -> str | None:
     if not manifest.get("proofs"):
         return "no-proof-targets"
     if verification.get("verified_count", 0) > 0:
         return "verified-proof-found"
+    if not remaining_branch_attempts:
+        return "branch-yield-exhausted"
     return None
 
 
@@ -82,6 +143,7 @@ def main() -> None:
 
     emitted_terrain = run_script(scripts_dir / "map_terrain.py", str(workspace), "--output", str(terrain_path))
     emitted_board = run_script(scripts_dir / "build_board.py", str(emitted_terrain), "--output", str(board_path))
+    current_board_payload = load_json(emitted_board)
 
     attempted_candidates: set[str] = set()
     attempted_attempts: set[str] = set()
@@ -116,6 +178,8 @@ def main() -> None:
             "--output",
             str(wave_rankings_path),
         )
+        current_rankings_payload = load_json(emitted_rankings)
+        branch_families_before = branch_family_summary(current_board_payload, current_rankings_payload)
 
         scaffold_args = [
             str(emitted_board),
@@ -149,6 +213,10 @@ def main() -> None:
                 "attempt_keys": [],
                 "verified_count": 0,
                 "rejected_count": 0,
+                "branch_families_before": branch_families_before,
+                "branch_families_after": branch_families_before,
+                "new_branch_candidates": [],
+                "remaining_branch_attempts": [],
             }
             wave_summaries.append(wave_summary)
             stop_reason = "no-proof-targets"
@@ -169,6 +237,16 @@ def main() -> None:
             "--output",
             str(board_path),
         )
+        current_board_payload = load_json(emitted_board)
+        branch_families_after = branch_family_summary(current_board_payload, current_rankings_payload)
+        branch_family_before_map = {item["root_candidate"]: item for item in branch_families_before.get("families", [])}
+        new_branch_candidates = []
+        for family in branch_families_after.get("families", []):
+            prior_ids = {item["candidate_id"] for item in branch_family_before_map.get(family["root_candidate"], {}).get("members", [])}
+            for member in family.get("members", []):
+                if member["candidate_id"] not in prior_ids:
+                    new_branch_candidates.append(member["candidate_id"])
+        remaining_branch_attempts = sorted(available_branch_attempts(current_board_payload) - attempted_attempts)
         emitted_submission_dir = run_script(
             scripts_dir / "generate_submission_bundle.py",
             str(emitted_verification),
@@ -189,16 +267,21 @@ def main() -> None:
             "attempt_keys": current_attempts,
             "verified_count": verification.get("verified_count", 0),
             "rejected_count": verification.get("rejected_count", 0),
+            "branch_families_before": branch_families_before,
+            "branch_families_after": branch_families_after,
+            "new_branch_candidates": sorted(new_branch_candidates),
+            "remaining_branch_attempts": remaining_branch_attempts,
         }
         wave_summaries.append(wave_summary)
 
-        wave_stop_reason = stop_reason_for_wave(manifest, verification)
+        wave_stop_reason = stop_reason_for_wave(manifest, verification, set(remaining_branch_attempts))
         if wave_stop_reason:
             stop_reason = wave_stop_reason
             break
     else:
         stop_reason = "wave-limit-reached"
 
+    final_branch_families = branch_family_summary(current_board_payload, load_json(emitted_rankings) if emitted_rankings and Path(emitted_rankings).exists() else {})
     summary = {
         "workspace": str(workspace),
         "results_input": str(results_path) if results_path else None,
@@ -207,6 +290,7 @@ def main() -> None:
         "stop_reason": stop_reason,
         "attempted_candidates": sorted(attempted_candidates),
         "attempted_attempts": sorted(attempted_attempts),
+        "branch_families": final_branch_families,
         "artifacts": {
             "terrain": str(emitted_terrain),
             "board": str(emitted_board),
