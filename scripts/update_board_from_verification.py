@@ -223,6 +223,10 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
     updated["blocker_assumptions"] = list(updated["open_blockers"])
     updated["candidate_lineage"] = mutated_lineage(updated, rejection, variant)
 
+    proof_contradiction_id, _ = contradiction_for_rejection(rejection)
+    updated.setdefault("supporting_contradictions", []).append(proof_contradiction_id)
+    updated["supporting_contradictions"] = sorted(set(updated.get("supporting_contradictions", [])))
+
     proof_plan = copy.deepcopy(updated.get("proof_plan_state", {}))
     proof_plan["variant"] = variant
     proof_plan["proof_maturity"] = rejection.get("proof_maturity")

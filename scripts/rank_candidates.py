@@ -195,7 +195,39 @@ def branch_decay(candidate: dict, family_sizes: dict[str, int], family_active: d
     }
 
 
-def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contradiction_lookup: set[str], family_sizes: dict[str, int], family_active: dict[str, int], family_progress: dict[str, dict]) -> tuple[int, dict]:
+def contradiction_strength(candidate: dict, contradictions: dict[str, dict]) -> tuple[int, dict]:
+    supporting = candidate.get("supporting_contradictions", []) or []
+    observed_evidence = candidate.get("observed_evidence", []) or []
+    strength = 0
+    evidence_native = []
+    generic = []
+    for contradiction_id in supporting:
+        contradiction = contradictions.get(contradiction_id, {})
+        contradiction_evidence = contradiction.get("evidence", []) or []
+        if contradiction_id.startswith("contr-proof-"):
+            strength += 6
+            generic.append(contradiction_id)
+            if any(token.startswith("state_reached:") for token in contradiction_evidence):
+                strength += 6
+                evidence_native.append(contradiction_id)
+            if any(token.startswith("proof_maturity:assertion-grounded") or token.startswith("proof_maturity:verified") for token in contradiction_evidence):
+                strength += 4
+            if any(token.startswith("evidence_confidence:high") for token in contradiction_evidence):
+                strength += 3
+        elif contradiction_id in contradictions:
+            strength += 2
+    if observed_evidence:
+        strength += min(len(observed_evidence), 3) * 2
+    return strength, {
+        "supporting_contradictions": supporting,
+        "evidence_native_contradictions": evidence_native,
+        "generic_proof_contradictions": generic,
+        "observed_evidence_count": len(observed_evidence),
+        "contradiction_strength_bonus": strength,
+    }
+
+
+def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contradiction_lookup: dict[str, dict], family_sizes: dict[str, int], family_active: dict[str, int], family_progress: dict[str, dict]) -> tuple[int, dict]:
     priorities = []
     contradiction_pressure = 0
     front_names = []
@@ -210,7 +242,8 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
         front_names.append(info["front_name"])
 
     signal_pressure = len(candidate.get("pressure_signals", []))
-    contradiction_pressure = max(contradiction_pressure, len(contradiction_lookup & set(candidate.get("pressure_signals", []))))
+    contradiction_pressure = max(contradiction_pressure, len(set(contradiction_lookup) & set(candidate.get("pressure_signals", []))))
+    contradiction_bonus, contradiction_reasoning = contradiction_strength(candidate, contradiction_lookup)
     front_priority = min(priorities) if priorities else 99
     blocker_penalty = len(candidate.get("blocker_assumptions", []))
     prereq_penalty = len(candidate.get("prerequisites", []))
@@ -228,6 +261,7 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
     score -= front_priority * 10
     score += contradiction_pressure * 10
     score += end_state_pressure
+    score += contradiction_bonus
     score += maturity_score(candidate.get("maturity", "")) * 5
     score += invariant_pressure * 4
     score += min(contract_pressure, 3) * 2
@@ -255,12 +289,13 @@ def score_candidate(candidate: dict, primitive_front_map: dict[str, dict], contr
         "branch": branch_reasoning,
         "fronts": sorted(set(front_names)),
         "economic": economic_reasoning,
+        "proof_contradictions": contradiction_reasoning,
     }
 
 
 def rank_candidates(board: dict, fronts_payload: dict) -> dict:
     primitive_front_map = front_priority_map(fronts_payload, board)
-    contradiction_lookup = {item["id"] for item in board.get("contradictions", [])}
+    contradiction_lookup = {item["id"]: item for item in board.get("contradictions", [])}
     family_sizes, family_active, family_progress = branch_metrics(board)
     ranked = []
     candidate_map = {candidate["id"]: candidate for candidate in board.get("chain_candidates", [])}
