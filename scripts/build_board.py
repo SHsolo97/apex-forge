@@ -22,34 +22,54 @@ from models import (
 
 FRONT_PRIORITY_ORDER = [
     "accounting and solvency",
+    "oracle and pricing",
     "authority and governance",
     "composability and imported trust",
+    "hostile token semantics",
+    "mev and ordering",
+    "griefing and liveness",
     "upgrade and initialization",
     "lifecycle and settlement timing",
+    "cross-chain messaging",
 ]
 
 FRONT_END_STATES = {
     "accounting and solvency": "Reach insolvency, unfair extraction, or redemption breakage through accounting drift.",
+    "oracle and pricing": "Break protocol safety through stale, manipulable, or dishonest pricing assumptions.",
     "authority and governance": "Reach unauthorized control, treasury loss, or governance capture.",
     "composability and imported trust": "Break a local invariant through imported trust or adversarial composition.",
+    "hostile token semantics": "Break accounting or control assumptions by using non-standard or adversarial token behavior.",
+    "mev and ordering": "Extract value or force failure by exploiting ordering, mempool visibility, or keeper races.",
+    "griefing and liveness": "Force permanent user harm, frozen flows, or denial of service without necessarily profiting directly.",
     "upgrade and initialization": "Take over upgrade or initialization paths to gain durable protocol control.",
     "lifecycle and settlement timing": "Abuse timing, settlement, or queue sequencing to break value or liveness guarantees.",
+    "cross-chain messaging": "Break safety through replayed, forged, or mis-validated cross-chain messages.",
 }
 
 FRONT_HYPOTHESES = {
     "accounting and solvency": "Combine value-moving flows with accounting-sensitive surfaces until share, asset, or settlement assumptions break.",
+    "oracle and pricing": "Drive the protocol through stale, manipulable, or one-sided price assumptions until a protected value path clears.",
     "authority and governance": "Use privileged transitions, emergency powers, or weak governance routing to cross a trust boundary that should hold.",
     "composability and imported trust": "Import an external assumption the protocol does not truly enforce, then shape execution around that gap.",
+    "hostile token semantics": "Introduce a token whose transfer, callback, fee, or return semantics violate the protocol's implicit ERC20 assumptions.",
+    "mev and ordering": "Exploit mempool visibility, keeper competition, or transaction ordering to seize value or force a user-loss state.",
+    "griefing and liveness": "Reach a state where users cannot exit, settle, or progress without necessarily needing profitable extraction.",
     "upgrade and initialization": "Use upgradeable or initializable surfaces to bypass intended lifecycle or authority constraints.",
     "lifecycle and settlement timing": "Exploit delayed settlement, queue timing, or lifecycle sequencing to reach an otherwise blocked end-state.",
+    "cross-chain messaging": "Abuse message origin, replay, or bridge trust assumptions to inject unauthorized state transitions across domains.",
 }
 
 FRONT_INVARIANT_HINTS = {
     "accounting and solvency": ["inv-accounting"],
+    "oracle and pricing": ["inv-accounting", "inv-integrations"],
     "authority and governance": ["inv-authority"],
     "composability and imported trust": ["inv-integrations"],
+    "hostile token semantics": ["inv-accounting", "inv-integrations"],
+    "mev and ordering": ["inv-accounting", "inv-lifecycle"],
+    "griefing and liveness": ["inv-lifecycle"],
     "upgrade and initialization": ["inv-authority"],
     "lifecycle and settlement timing": ["inv-accounting", "inv-lifecycle"],
+    "cross-chain messaging": ["inv-authority", "inv-integrations"],
 }
 
 
@@ -207,6 +227,36 @@ def build_primitives(terrain: dict) -> list[Primitive]:
                     chain_potential="composability and imported trust",
                 )
             )
+        if contract["role"] == "oracle" or any("oracle" in item.lower() for item in contract["trust_imports"]):
+            primitives.append(
+                Primitive(
+                    id=f"primitive-oracle-{contract['name'].lower()}",
+                    source_location=contract_path,
+                    condition="Oracle or pricing-sensitive surface detected.",
+                    why_it_matters="Pricing assumptions can often be manipulated faster than local protocol checks assume.",
+                    chain_potential="oracle and pricing",
+                )
+            )
+        if contract["role"] == "token" or any("erc777" in item.lower() or "token" in item.lower() for item in contract["trust_imports"]):
+            primitives.append(
+                Primitive(
+                    id=f"primitive-token-semantics-{contract['name'].lower()}",
+                    source_location=contract_path,
+                    condition="Token behavior or token trust surface detected.",
+                    why_it_matters="Non-standard token semantics can break accounting, callback, or return-value assumptions.",
+                    chain_potential="hostile token semantics",
+                )
+            )
+        if contract["role"] == "bridge" or any("cross-chain" in item.lower() or "wormhole" in item.lower() or "layerzero" in item.lower() for item in contract["trust_imports"]):
+            primitives.append(
+                Primitive(
+                    id=f"primitive-cross-chain-{contract['name'].lower()}",
+                    source_location=contract_path,
+                    condition="Cross-chain message or bridge surface detected.",
+                    why_it_matters="Cross-domain trust and replay assumptions fail differently from local call assumptions.",
+                    chain_potential="cross-chain messaging",
+                )
+            )
         if any(flow in contract["value_responsibilities"] for flow in ("borrow flow", "withdraw flow", "settlement flow")):
             primitives.append(
                 Primitive(
@@ -227,7 +277,57 @@ def build_primitives(terrain: dict) -> list[Primitive]:
                     chain_potential="lifecycle and settlement timing",
                 )
             )
+        if "queue state" in contract["state_responsibilities"] or "reward flow" in contract["value_responsibilities"]:
+            primitives.append(
+                Primitive(
+                    id=f"primitive-griefing-{contract['name'].lower()}",
+                    source_location=contract_path,
+                    condition="Potential griefing or liveness-sensitive state detected.",
+                    why_it_matters="User harm may arise from blocked exits, clogged queues, or unfinishable lifecycle flows.",
+                    chain_potential="griefing and liveness",
+                )
+            )
 
+    if terrain["integration_surfaces"].get("oracle_dependencies"):
+        primitives.append(
+            Primitive(
+                id="primitive-oracle-dependencies",
+                source_location="integration_surfaces",
+                condition="Oracle dependencies detected in the terrain.",
+                why_it_matters="Oracle freshness and manipulation cost should be treated as primary exploit surfaces.",
+                chain_potential="oracle and pricing",
+            )
+        )
+    if terrain["integration_surfaces"].get("callback_surfaces"):
+        primitives.append(
+            Primitive(
+                id="primitive-callback-token-semantics",
+                source_location="integration_surfaces",
+                condition="Callback-capable token or integration surfaces detected.",
+                why_it_matters="Callbacks and hostile transfer semantics can violate otherwise safe local accounting assumptions.",
+                chain_potential="hostile token semantics",
+            )
+        )
+    if terrain["time_and_ordering"].get("mempool_sensitivity"):
+        primitives.append(
+            Primitive(
+                id="primitive-mempool-ordering",
+                source_location="time_and_ordering",
+                condition="Mempool-sensitive execution surfaces present.",
+                why_it_matters="Public ordering visibility creates sandwich, keeper race, and reorderability pressure.",
+                chain_potential="mev and ordering",
+            )
+        )
+    if terrain["integration_surfaces"].get("bridge_dependencies"):
+        primitives.append(
+            Primitive(
+                id="primitive-bridge-dependencies",
+                source_location="integration_surfaces",
+                condition="Bridge or cross-chain messaging dependencies detected.",
+                why_it_matters="Message validation and replay resistance become first-class attack surfaces.",
+                chain_potential="cross-chain messaging",
+            )
+        )
     if topology.get("low_level_call_count", 0) > 0:
         primitives.append(
             Primitive(
@@ -333,6 +433,46 @@ def build_contradictions(terrain: dict) -> list[Contradiction]:
                 evidence=lifecycle_map.get("timing_windows", []) + signals.get("recommended_biases", []),
             )
         )
+    if terrain["integration_surfaces"].get("oracle_dependencies") and terrain["time_and_ordering"].get("oracle_freshness"):
+        contradictions.append(
+            Contradiction(
+                id="contr-oracle-freshness-pressure",
+                tension="Oracle-dependent execution overlaps with freshness-sensitive timing windows.",
+                evidence=terrain["integration_surfaces"].get("oracle_dependencies", []) + terrain["time_and_ordering"].get("oracle_freshness", []),
+            )
+        )
+    if terrain["value_system"].get("assets") and terrain["integration_surfaces"].get("callback_surfaces"):
+        contradictions.append(
+            Contradiction(
+                id="contr-hostile-token-semantics",
+                tension="Asset-bearing flows rely on token behavior that may be callback-capable or non-standard.",
+                evidence=terrain["value_system"].get("assets", []) + terrain["integration_surfaces"].get("callback_surfaces", []),
+            )
+        )
+    if terrain["time_and_ordering"].get("mempool_sensitivity") and lifecycle_map.get("ordering_sensitive_edges"):
+        contradictions.append(
+            Contradiction(
+                id="contr-mev-ordering-pressure",
+                tension="The workspace exposes ordering-sensitive actions under mempool-visible execution conditions.",
+                evidence=terrain["time_and_ordering"].get("mempool_sensitivity", []) + lifecycle_map.get("ordering_sensitive_edges", []),
+            )
+        )
+    if domain.get("critical_end_states", {}).get("end_states") and any("grief" in item for item in domain.get("critical_end_states", {}).get("end_states", [])):
+        contradictions.append(
+            Contradiction(
+                id="contr-griefing-liveness-pressure",
+                tension="Critical end-states already include permanent griefing or liveness loss pressure.",
+                evidence=domain.get("critical_end_states", {}).get("end_states", []) + lifecycle_map.get("critical_transitions", []),
+            )
+        )
+    if terrain["integration_surfaces"].get("bridge_dependencies"):
+        contradictions.append(
+            Contradiction(
+                id="contr-cross-chain-trust-pressure",
+                tension="Cross-chain dependencies import message-origin and replay assumptions that local execution cannot guarantee.",
+                evidence=terrain["integration_surfaces"].get("bridge_dependencies", []) + trust_graph.get("trust_boundaries", []),
+            )
+        )
     return contradictions
 
 
@@ -360,6 +500,8 @@ def front_contracts(front_name: str, terrain: dict) -> list[str]:
         topology_contracts.extend(item.get("declared_types", []))
     if front_name == "accounting and solvency":
         return unique(terrain["value_system"].get("insolvency_surfaces", []) + terrain["value_system"].get("accounting_units", []) + topology_contracts)
+    if front_name == "oracle and pricing":
+        return unique(terrain["integration_surfaces"].get("oracle_dependencies", []) + terrain["time_and_ordering"].get("oracle_freshness", []) + topology_contracts)
     if front_name == "authority and governance":
         return unique(terrain["authority_system"].get("admin_authorities", []) + terrain["authority_system"].get("upgrade_keys", []) + terrain["authority_system"].get("emergency_powers", []))
     if front_name == "composability and imported trust":
@@ -367,20 +509,33 @@ def front_contracts(front_name: str, terrain: dict) -> list[str]:
         for key in terrain["integration_surfaces"]:
             contracts.extend(terrain["integration_surfaces"][key])
         return unique(contracts + topology_contracts)
+    if front_name == "hostile token semantics":
+        return unique(terrain["value_system"].get("assets", []) + terrain["integration_surfaces"].get("callback_surfaces", []) + topology_contracts)
+    if front_name == "mev and ordering":
+        return unique(terrain["time_and_ordering"].get("mempool_sensitivity", []) + terrain_domain(terrain).get("lifecycle_map", {}).get("ordering_sensitive_edges", []) + topology_contracts)
+    if front_name == "griefing and liveness":
+        return unique(terrain_domain(terrain).get("critical_end_states", {}).get("end_states", []) + terrain["time_and_ordering"].get("queue_processing", []) + topology_contracts)
     if front_name == "upgrade and initialization":
         return unique(terrain["authority_system"].get("upgrade_keys", []))
     if front_name == "lifecycle and settlement timing":
         return unique(terrain["time_and_ordering"].get("delayed_settlement", []) + terrain["time_and_ordering"].get("queue_processing", []) + topology_contracts)
+    if front_name == "cross-chain messaging":
+        return unique(terrain["integration_surfaces"].get("bridge_dependencies", []) + topology_contracts)
     return []
 
 
 def contradiction_matches(front_name: str, contradictions: list[Contradiction]) -> list[str]:
     keywords = {
         "accounting and solvency": ["solvency", "value", "accounting"],
+        "oracle and pricing": ["oracle", "pricing", "freshness"],
         "authority and governance": ["governance", "emergency", "upgrade"],
         "composability and imported trust": ["trust", "integration", "call", "oracle", "callback"],
+        "hostile token semantics": ["token", "callback", "non-standard", "asset-bearing"],
+        "mev and ordering": ["mempool", "ordering", "keeper", "window", "race"],
+        "griefing and liveness": ["grief", "liveness", "frozen", "queue"],
         "upgrade and initialization": ["upgrade", "initializer"],
         "lifecycle and settlement timing": ["settlement", "timing", "window", "queue", "lifecycle"],
+        "cross-chain messaging": ["cross-chain", "message", "replay", "bridge"],
     }
     matched = []
     for contradiction in contradictions:
