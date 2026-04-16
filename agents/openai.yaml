@@ -1,4 +1,4 @@
 interface:
   display_name: "Apex Forge"
-  short_description: "Doctrine-only apex auditor scaffold"
-  default_prompt: "Use this skill to load the apex forge doctrine set and shape a new target-specific auditor runtime."
+  short_description: "Pure Web3 assault-forge scaffold"
+  default_prompt: "Use this skill to turn a Web3 workspace into a doctrine-driven assault forge with terrain mapping, board construction, proof scaffolds, PoC verification, and submission-ready output."
