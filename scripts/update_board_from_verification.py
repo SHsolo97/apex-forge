@@ -35,6 +35,12 @@ FAILURE_MODE_SIGNAL = {
     "general": "pressure-generic-proof-gap",
 }
 
+PROGRESS_SIGNAL = {
+    "deepened": "progress-deepened",
+    "lateral": "progress-lateral-churn",
+    "regressed": "progress-regressed",
+}
+
 
 VARIANT_BY_STAGE = {
     "setup": "setup-deepening",
@@ -90,6 +96,7 @@ def failure_history_entry(rejection: dict) -> dict:
         "blocking_gaps": rejection.get("blocking_gaps", []),
         "recommended_refinement": rejection.get("recommended_refinement"),
         "candidate_variant": rejection.get("candidate_variant", "primary"),
+        "progress": rejection.get("progress", {}),
     }
 
 
@@ -152,8 +159,14 @@ def apply_refinement(candidate: dict, rejection: dict, *, variant: str, branch_m
     updated["falsification_conditions"] = sorted(set(updated.get("falsification_conditions", [])))
     updated["pressure_signals"] = sorted(set(updated.get("pressure_signals", [])))
     if branch_mode:
+        classification = progress_classification(rejection)
         updated["maturity"] = "plausible"
-        updated["pressure_signals"] = sorted(set(updated.get("pressure_signals", []) + [f"variant-{variant}", "refined-branch"]))
+        updated["pressure_signals"] = sorted(set(updated.get("pressure_signals", []) + [f"variant-{variant}", "refined-branch"] + progress_pressure(rejection)))
+        if classification == "lateral":
+            updated["pressure_signals"].append("low-yield-branch")
+        elif classification == "regressed":
+            updated["pressure_signals"].append("regressed-branch")
+        updated["pressure_signals"] = sorted(set(updated["pressure_signals"]))
     return updated
 
 
@@ -178,8 +191,29 @@ def branch_candidate(candidate: dict, rejection: dict, existing_ids: set[str]) -
     return child
 
 
+def progress_classification(payload: dict) -> str:
+    progress = payload.get("progress", {}) or {}
+    return progress.get("classification", "lateral")
+
+
+def progress_pressure(payload: dict) -> list[str]:
+    classification = progress_classification(payload)
+    progress = payload.get("progress", {}) or {}
+    signals = [PROGRESS_SIGNAL.get(classification, PROGRESS_SIGNAL["lateral"])]
+    delta = progress.get("depth_delta", 0)
+    if delta > 0:
+        signals.append("progress-node-deeper")
+    elif delta < 0:
+        signals.append("progress-node-regressed")
+    else:
+        signals.append("progress-node-stalled")
+    return signals
+
+
 def build_proof_target(candidate: dict) -> dict:
     proof_plan = candidate.get("proof_plan_state", {}) or {}
+    progress = (candidate.get("candidate_lineage", {}) or {}).get("progress_assessment")
+    progress_history = [progress] if progress else []
     return {
         "candidate_id": candidate["id"],
         "scaffold_status": "pending",
@@ -190,6 +224,7 @@ def build_proof_target(candidate: dict) -> dict:
         "sequence_nodes": proof_plan.get("sequence_nodes", []),
         "assertion_nodes": proof_plan.get("assertion_nodes", []),
         "failure_history": candidate.get("attempt_history", []),
+        "progress_history": progress_history,
         "current_variant": candidate.get("candidate_lineage", {}).get("variant", "primary"),
     }
 
@@ -229,6 +264,7 @@ def merge_board(board: dict, verification: dict) -> dict:
                     candidate.get("pressure_signals", [])
                     + [f"verification-{rejection.get('status', 'unverified')}"]
                     + [FAILURE_MODE_SIGNAL.get(rejection.get("failure_mode", "general"), FAILURE_MODE_SIGNAL["general"])]
+                    + progress_pressure(rejection)
                     + ["branch-created"]
                 )
             )
@@ -237,8 +273,10 @@ def merge_board(board: dict, verification: dict) -> dict:
                 "variant": parent_variant,
                 "status": rejection.get("status", "rejected"),
                 "failed_node": rejection.get("failed_node"),
+                "progress": rejection.get("progress", {}),
             })
             child = branch_candidate(candidate, rejection, existing_candidate_ids)
+            child.setdefault("candidate_lineage", {})["progress_assessment"] = rejection.get("progress", {})
             existing_candidate_ids.add(child["id"])
             new_candidates.append(child)
             new_proof_targets.append(build_proof_target(child))
@@ -256,6 +294,7 @@ def merge_board(board: dict, verification: dict) -> dict:
             proof_target["scaffold_status"] = rejection.get("status", "rejected")
             proof_target["blocking_gaps"] = sorted(set(rejection.get("blocking_gaps", proof_target.get("blocking_gaps", []))))
             proof_target.setdefault("failure_history", []).append(failure_entry)
+            proof_target.setdefault("progress_history", []).append(rejection.get("progress", {}))
             proof_target["current_variant"] = proof_target.get("current_variant", rejection.get("candidate_variant", "primary"))
             if rejection.get("failed_node"):
                 stage = rejection.get("failure_stage") or "unknown"

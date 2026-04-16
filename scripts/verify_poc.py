@@ -21,6 +21,17 @@ PLACEHOLDER_MARKERS = (
 )
 
 
+STAGE_DEPTH = {
+    "unknown": 0,
+    "setup": 1,
+    "trigger": 2,
+    "sequence": 3,
+    "transition": 4,
+    "assertion": 5,
+    "verified": 6,
+}
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", help="Path to proof-manifest.json emitted by generate_foundry_scaffolds.py.")
@@ -107,6 +118,35 @@ def assertion_nodes(proof: dict) -> list[str]:
 def plan_nodes(proof: dict) -> list[str]:
     plan = proof.get("proof_plan_state", {}) or {}
     return plan.get("plan_nodes", []) or ["setup", "trigger", "transition", "assertion"]
+
+
+def prior_progress_depth(proof: dict) -> int:
+    history = ((proof.get("proof_plan_state", {}) or {}).get("failure_history", []) or [])
+    prior = 0
+    for entry in history:
+        prior = max(prior, STAGE_DEPTH.get(entry.get("failure_stage") or "unknown", 0))
+    return prior
+
+
+def progress_assessment(proof: dict, status: str, failure_stage: str) -> dict:
+    prior_depth = prior_progress_depth(proof)
+    current_stage = "verified" if status == "verified" else (failure_stage or "unknown")
+    current_depth = STAGE_DEPTH.get(current_stage, 0)
+    delta = current_depth - prior_depth
+    if status == "verified":
+        classification = "deepened"
+    elif delta > 0:
+        classification = "deepened"
+    elif delta == 0:
+        classification = "lateral"
+    else:
+        classification = "regressed"
+    return {
+        "prior_depth": prior_depth,
+        "current_depth": current_depth,
+        "depth_delta": delta,
+        "classification": classification,
+    }
 
 
 def suggested_refinement(stage: str, node: str | None, step_index: int | None) -> str:
@@ -226,6 +266,7 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
     artifact_path = runtime.get("artifact_path") or test_file
     failure_stage, failed_step_index, failed_node = classify_failure_stage(proof, runtime, blockers)
 
+    progress = progress_assessment(proof, status, failure_stage)
     verified = None
     submission = None
     rejected = None
@@ -233,9 +274,11 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
     if status == "verified":
         verified = {
             "candidate_id": proof["candidate_id"],
+            "candidate_variant": proof.get("proof_plan_state", {}).get("variant", "primary"),
             "verifier": runtime.get("verifier", "local-runtime"),
             "status": "verified",
             "artifact_path": artifact_path,
+            "progress": progress,
             "evidence": {
                 "test_file": test_file,
                 "proof_summary": proof.get("target_end_state", ""),
@@ -247,6 +290,7 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
             "impact_statement": proof.get("target_end_state", ""),
             "affected_invariants": proof.get("affected_invariants", []),
             "reproduction_summary": f"Run {test_file} and confirm the recorded success assertions.",
+            "progress": progress,
         }
     elif status in {"rejected", "unverified"}:
         recommended_refinement = suggested_refinement(failure_stage, failed_node, failed_step_index)
@@ -262,6 +306,7 @@ def summarize_verification(proof: dict, runtime: dict | None) -> tuple[dict | No
             "notes": runtime.get("notes", []) or ["proof scaffold exists but no passing runtime result was supplied"],
             "recommended_refinement": recommended_refinement,
             "candidate_variant": proof.get("proof_plan_state", {}).get("variant", "primary"),
+            "progress": progress,
         }
 
     return verified, rejected, submission
