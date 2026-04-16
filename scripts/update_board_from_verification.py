@@ -105,6 +105,50 @@ def evidence_native_variant(rejection: dict) -> str:
 def contradiction_for_rejection(rejection: dict) -> tuple[str, str]:
     failure_mode = rejection.get("failure_mode", "general")
     candidate_id = rejection["candidate_id"]
+    evidence = rejection_evidence_bundle(rejection)
+    state_reached = evidence.get("state_reached") or ((rejection.get("trace_summary") or {}).get("state_reached"))
+    failed_node = rejection.get("failed_node") or ""
+
+    if state_reached == "ordering-delta-observed" or failed_node == "observed-ordering-delta":
+        return (
+            f"contr-proof-ordering-delta-{candidate_id}",
+            f"Proof attempt for {candidate_id} observed an ordering-sensitive state delta that is not yet converted into a concrete extraction or user-loss proof.",
+        )
+    if state_reached == "cross-chain-acceptance-observed" or failed_node == "observed-cross-chain-message-acceptance":
+        return (
+            f"contr-proof-cross-chain-acceptance-{candidate_id}",
+            f"Proof attempt for {candidate_id} observed unauthorized or replay-like cross-chain message acceptance without yet proving downstream impact.",
+        )
+    if state_reached == "token-mismatch-observed" or failed_node == "observed-token-mismatch":
+        return (
+            f"contr-proof-token-mismatch-{candidate_id}",
+            f"Proof attempt for {candidate_id} observed a hostile token semantic mismatch that is not yet tied to a final invariant break.",
+        )
+    if state_reached == "token-delta-observed" or failed_node == "observed-token-delta":
+        return (
+            f"contr-proof-token-delta-{candidate_id}",
+            f"Proof attempt for {candidate_id} observed a token balance delta that still needs to be converted into exploit impact.",
+        )
+    if state_reached == "oracle-delta-observed" or failed_node == "observed-oracle-delta":
+        return (
+            f"contr-proof-oracle-delta-{candidate_id}",
+            f"Proof attempt for {candidate_id} observed an oracle or pricing delta that is not yet tied to liquidation, accounting, or settlement impact.",
+        )
+    if state_reached == "accounting-delta-observed" or failed_node == "observed-accounting-delta":
+        return (
+            f"contr-proof-accounting-delta-{candidate_id}",
+            f"Proof attempt for {candidate_id} observed an accounting delta that still needs to be hardened into a concrete exploit assertion.",
+        )
+    if state_reached == "stuck-state-observed" or failed_node == "observed-stuck-state":
+        return (
+            f"contr-proof-liveness-stuck-{candidate_id}",
+            f"Proof attempt for {candidate_id} observed a stuck or griefable liveness state that is not yet tied to durable user impact.",
+        )
+    if state_reached == "progress-delta-observed" or failed_node == "observed-progress-state":
+        return (
+            f"contr-proof-liveness-progress-{candidate_id}",
+            f"Proof attempt for {candidate_id} observed a liveness progress delta whose exploit significance still needs to be established.",
+        )
     if failure_mode == "authority":
         return (
             f"contr-proof-authority-{candidate_id}",
@@ -451,11 +495,23 @@ def merge_board(board: dict, verification: dict) -> dict:
     for rejection in rejected:
         contradiction_id, tension = contradiction_for_rejection(rejection)
         if contradiction_id not in existing_ids:
+            evidence_bundle = rejection_evidence_bundle(rejection)
+            trace_summary = rejection.get("trace_summary", {}) or {}
+            contradiction_evidence = [rejection.get("failure_mode", "general")]
+            if evidence_bundle.get("state_reached"):
+                contradiction_evidence.append(f"state_reached:{evidence_bundle.get('state_reached')}")
+            if evidence_bundle.get("proof_maturity"):
+                contradiction_evidence.append(f"proof_maturity:{evidence_bundle.get('proof_maturity')}")
+            if evidence_bundle.get("evidence_confidence"):
+                contradiction_evidence.append(f"evidence_confidence:{evidence_bundle.get('evidence_confidence')}")
+            contradiction_evidence.extend(rejection.get("blocking_gaps", []))
+            contradiction_evidence.extend(trace_summary.get("evidence_flags", []))
+            contradiction_evidence.extend(rejection.get("notes", []))
             board.setdefault("contradictions", []).append(
                 {
                     "id": contradiction_id,
                     "tension": tension,
-                    "evidence": [rejection.get("failure_mode", "general")] + rejection.get("blocking_gaps", []) + rejection.get("notes", []),
+                    "evidence": contradiction_evidence,
                 }
             )
             existing_ids.add(contradiction_id)
