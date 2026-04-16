@@ -20,6 +20,39 @@ FUNCTION_RE = re.compile(
 SKIP_PARTS = {".git", "node_modules", "lib", "cache", "out", ".apex"}
 
 
+SEQUENCE_HINTS = {
+    "accounting and solvency": (("deposit", "mint", "borrow"), ("withdraw", "redeem", "settle")),
+    "oracle and pricing": (("updateOracle", "setPrice", "poke", "swap"), ("borrow", "liquidate", "redeem", "withdraw")),
+    "authority and governance": (("propose", "queue", "execute", "set"), ("upgrade", "pause", "emergency", "sweep")),
+    "composability and imported trust": (("swap", "flash", "callback", "execute"), ("withdraw", "settle", "redeem", "liquidate")),
+    "hostile token semantics": (("approve", "transfer", "transferFrom", "mint"), ("deposit", "withdraw", "redeem", "settle")),
+    "mev and ordering": (("submit", "queue", "bid", "claim"), ("settle", "execute", "liquidate", "swap")),
+    "griefing and liveness": (("queue", "claim", "settle", "request"), ("finalize", "withdraw", "complete", "process")),
+    "upgrade and initialization": (("initialize", "reinitialize", "upgradeTo"), ("sweep", "set", "transferOwnership")),
+    "lifecycle and settlement timing": (("queue", "request", "claim", "rebalance"), ("settle", "finalize", "withdraw", "process")),
+    "cross-chain messaging": (("relay", "send", "receive", "deliver"), ("execute", "mint", "unlock", "withdraw")),
+}
+
+ASSERTION_HINTS = {
+    "inv-accounting": [
+        "Assert accounting storage no longer matches asset movement expectations.",
+        "Assert total assets, shares, or liabilities move out of sync after the exploit path.",
+    ],
+    "inv-authority": [
+        "Assert an unauthorized caller can reach a privileged state transition.",
+        "Assert a role-protected action succeeds without the intended authority boundary.",
+    ],
+    "inv-integrations": [
+        "Assert imported dependency behavior breaks a local safety assumption.",
+        "Assert external trust or callback behavior changes protocol state beyond intended bounds.",
+    ],
+    "inv-lifecycle": [
+        "Assert users cannot complete the intended lifecycle after the exploit sequence.",
+        "Assert queue, settlement, or timing state becomes irrecoverably skewed.",
+    ],
+}
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("board", help="Path to board.json emitted by build_board.py.")
@@ -186,7 +219,52 @@ def build_setup_steps(candidate: dict, resolved_contracts: list[dict]) -> list[s
     return steps[:8]
 
 
-def build_attack_steps(candidate: dict, resolved_contracts: list[dict]) -> list[str]:
+def pick_function(functions: list[dict], preferred_markers: tuple[str, ...], fallback_index: int = 0) -> dict | None:
+    lowered_markers = tuple(marker.lower() for marker in preferred_markers)
+    for fn in functions:
+        name = fn["name"].lower()
+        if any(marker in name for marker in lowered_markers):
+            return fn
+    if functions:
+        return functions[min(fallback_index, len(functions) - 1)]
+    return None
+
+
+def build_transaction_sequence(candidate: dict, resolved_contracts: list[dict]) -> list[str]:
+    fronts = candidate.get("fronts", []) or []
+    primary_front = fronts[0] if fronts else None
+    openers, closers = SEQUENCE_HINTS.get(primary_front or "", ((), ()))
+    steps = ["Establish attacker-controlled baseline state and actor addresses."]
+
+    for contract in resolved_contracts:
+        if not contract.get("resolved"):
+            steps.append(f"Resolve and bind {contract['name']} before attempting the chain.")
+            continue
+        functions = contract.get("callable_functions", [])
+        opener = pick_function(functions, openers, 0)
+        closer = pick_function(functions, closers, 1)
+        if opener:
+            steps.append(f"Invoke {contract['name']}.{opener['signature']} to open the exploit state transition.")
+        else:
+            steps.append(f"Construct an attacker-controlled entrypoint against {contract['name']}.")
+        if closer and (not opener or closer["signature"] != opener["signature"]):
+            steps.append(f"Follow with {contract['name']}.{closer['signature']} to crystallize the end-state.")
+
+    for blocker in candidate.get("blocker_assumptions", [])[:2]:
+        steps.append(f"Resolve blocker before final proof hardening: {blocker}")
+
+    steps.append(f"Assert the protocol lands in the target end-state: {candidate.get('target_end_state', 'protocol failure')}")
+    deduped = []
+    seen = set()
+    for step in steps:
+        if step in seen:
+            continue
+        seen.add(step)
+        deduped.append(step)
+    return deduped[:8]
+
+
+def build_attack_steps(candidate: dict, resolved_contracts: list[dict], transaction_sequence: list[str]) -> list[str]:
     steps = []
     for contract in resolved_contracts:
         functions = contract.get("callable_functions", [])
@@ -195,23 +273,32 @@ def build_attack_steps(candidate: dict, resolved_contracts: list[dict]) -> list[
         suggested = ", ".join(item["name"] for item in functions[:3])
         steps.append(f"Pressure {contract['name']} through callable surfaces such as {suggested}.")
     steps.append(candidate.get("exploit_hypothesis", "Drive the candidate toward its target end-state."))
-    steps.extend(candidate.get("blocker_assumptions", []))
+    steps.extend(transaction_sequence[:4])
     return steps[:8]
 
 
-def build_assertions(candidate: dict) -> list[str]:
+def build_assertions(candidate: dict, transaction_sequence: list[str]) -> list[str]:
     end_state = candidate.get("target_end_state", "")
-    assertions = [end_state] if end_state else []
+    assertions = [f"Assert the final state proves: {end_state}"] if end_state else []
     for invariant in candidate.get("affected_invariants", []):
-        assertions.append(f"Break invariant {invariant} under adversarial execution.")
-    if not assertions:
-        assertions.append("Replace the placeholder assertion with a measurable protocol failure condition.")
-    return assertions[:6]
+        assertions.extend(ASSERTION_HINTS.get(invariant, [f"Break invariant {invariant} under adversarial execution."]))
+    if transaction_sequence:
+        assertions.append("Assert the exploit path succeeds only after the planned sequence, not from baseline setup alone.")
+    deduped = []
+    seen = set()
+    for assertion in assertions:
+        if assertion in seen:
+            continue
+        seen.add(assertion)
+        deduped.append(assertion)
+    return deduped[:6] or ["Replace the placeholder assertion with a measurable protocol failure condition."]
 
 
 def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_root: Path, resolved_contracts: list[dict]) -> dict:
     candidate = item["candidate"]
     ranking = item["ranking"]
+    transaction_sequence = build_transaction_sequence(ranking, resolved_contracts)
+    success_assertions = build_assertions(candidate, transaction_sequence)
     return {
         "candidate_id": candidate["id"],
         "title": candidate["title"],
@@ -228,8 +315,8 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
         "blocker_assumptions": candidate.get("blocker_assumptions", []),
         "prerequisites": candidate.get("prerequisites", []),
         "setup_steps": build_setup_steps(candidate, resolved_contracts),
-        "attack_steps": build_attack_steps(candidate, resolved_contracts),
-        "success_assertions": build_assertions(candidate),
+        "attack_steps": build_attack_steps(candidate, resolved_contracts, transaction_sequence),
+        "success_assertions": success_assertions,
         "scaffold_status": "generated",
         "workspace": str(workspace),
         "project_root": str(project_root),
@@ -240,13 +327,8 @@ def build_manifest_entry(item: dict, test_file: Path, workspace: Path, project_r
             "custom state setup",
             "transaction ordering control as needed",
         ],
-        "transaction_sequence": [
-            "set up protocol state",
-            "construct attacker path",
-            "execute exploit sequence",
-            "assert protocol-failure end-state",
-        ],
-        "proof_state": "target-aware-placeholder",
+        "transaction_sequence": transaction_sequence,
+        "proof_state": "sequenced-placeholder",
         "project_files": {
             "test_file": str(test_file),
             "metadata_file": "proof-context.json",
@@ -280,11 +362,18 @@ def render_declarations(resolved_contracts: list[dict]) -> str:
             declarations.append(f"    {contract['name']} internal {camel_case(contract['name'])};")
         else:
             declarations.append(f"    address internal {camel_case(contract['name'])}Target;")
-    return "\n".join(declarations) or "    address internal target;"
+    declarations.extend([
+        "    address internal attacker;",
+        "    address internal victim;",
+    ])
+    return "\n".join(declarations)
 
 
 def render_setup_body(manifest_entry: dict) -> str:
-    lines = []
+    lines = [
+        "        attacker = address(0xA11CE);",
+        "        victim = address(0xB0B);",
+    ]
     for contract in manifest_entry.get("resolved_target_contracts", []):
         if not contract.get("resolved"):
             lines.append(f"        // TODO: locate and bind {contract['name']} from the target workspace.")
@@ -302,21 +391,25 @@ def render_setup_body(manifest_entry: dict) -> str:
             lines.append(f"        // Source: {contract['workspace_relative_path']}")
     for step in manifest_entry.get("setup_steps", []):
         lines.append(f"        // Setup step: {step}")
-    return "\n".join(lines) or "        // TODO: populate target-aware setup."
+    return "\n".join(lines)
 
 
-def render_attack_comments(manifest_entry: dict) -> str:
-    lines = []
-    for step in manifest_entry.get("attack_steps", []):
-        lines.append(f"        // - {step}")
-    return "\n".join(lines) or "        // - build the exploit sequence from the candidate hypothesis"
+def render_comment_block(items: list[str], prefix: str = "        // - ") -> str:
+    return "\n".join(f"{prefix}{item}" for item in items) or f"{prefix}none recorded"
 
 
-def render_assertion_comments(manifest_entry: dict) -> str:
-    lines = []
-    for assertion in manifest_entry.get("success_assertions", []):
-        lines.append(f"        // - {assertion}")
-    return "\n".join(lines) or "        // - replace with a measurable failure condition"
+def render_sequence_functions(manifest_entry: dict) -> str:
+    steps = manifest_entry.get("transaction_sequence", [])
+    functions = []
+    for index, step in enumerate(steps, start=1):
+        fn_name = f"_step{index}"
+        functions.append(
+            f'''    function {fn_name}() internal {{
+        // {escape_solidity_string(step)}
+        revert AssertionFailed("sequence placeholder: implement {fn_name}");
+    }}'''
+        )
+    return "\n\n".join(functions)
 
 
 def render_test_contract(item: dict, manifest_entry: dict) -> str:
@@ -332,6 +425,12 @@ def render_test_contract(item: dict, manifest_entry: dict) -> str:
     hypothesis = escape_solidity_string(candidate.get("exploit_hypothesis", ""))
     imports = render_imports(manifest_entry.get("resolved_target_contracts", []))
     import_block = f"{imports}\n\n" if imports else ""
+    sequence_invocations = "\n".join(
+        f"        _step{index}();" for index, _ in enumerate(manifest_entry.get("transaction_sequence", []), start=1)
+    ) or "        revert AssertionFailed(\"sequence placeholder: no transaction sequence generated\");"
+    assertion_lines = "\n".join(
+        f"        // ASSERT: {assertion}" for assertion in manifest_entry.get("success_assertions", [])
+    ) or "        // ASSERT: replace with a measurable failure condition"
     return f'''// SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
@@ -356,17 +455,19 @@ contract {contract_name} {{
 
     function test_ExploitPath() public {{
         // Attack pressure plan:
-{render_attack_comments(manifest_entry)}
+{render_comment_block(manifest_entry.get("attack_steps", []))}
 
-        // Success assertions to replace the placeholder branch:
-{render_assertion_comments(manifest_entry)}
+        // Transaction sequence:
+{render_comment_block(manifest_entry.get("transaction_sequence", []))}
 
-        _placeholder();
+{sequence_invocations}
+
+        // Success assertions to replace placeholder logic:
+{assertion_lines}
+        revert AssertionFailed("assertion placeholder: implement protocol end-state checks");
     }}
 
-    function _placeholder() internal pure {{
-        revert AssertionFailed("proof scaffold placeholder: implement exploit sequence");
-    }}
+{render_sequence_functions(manifest_entry)}
 }}
 '''
 
@@ -411,7 +512,7 @@ contract PlaceholderTarget {
                 "",
                 f"Target workspace: `{workspace}`",
                 "",
-                "These tests are generated proof harnesses. They resolve real target contract files when possible, seed setup guidance from candidate structure, and fail with an explicit placeholder assertion until the exploit path is implemented.",
+                "These tests are generated proof harnesses. They resolve real target contract files when possible, seed setup guidance from candidate structure, synthesize a contradiction-shaped transaction sequence, and fail with explicit step/assertion placeholders until the exploit path is implemented.",
             ]
         )
         + "\n"
